@@ -1,0 +1,309 @@
+# 8. Fast Inference {#8-inference requires="1"}
+<!-- type: content -->
+
+Generation is **autoregressive**: one forward pass per new token. Each step is small, so the GPU is limited by **memory bandwidth** (reading the weights and the cache), not by arithmetic.
+
+::: lecture
+During training, all the positions of a sequence are processed in parallel, and the GPU is busy with large matrix products. During generation, each step processes a single new token per sequence, so that every weight of the model is read from memory to perform a single multiply-add per sequence. With one sequence and weights in 16 bits, this is about one FLOP per byte read, while a modern GPU can perform hundreds of FLOPs in the time it takes to read one byte. The speed of generation is therefore set by the time needed to read the weights and the cache, and the methods of this section reduce either the amount of data read per generated token or the number of sequential steps.
+:::
+
+## The KV cache
+<!-- type: content -->
+
+At step $t$, the keys and values of the previous tokens do not change. Store them.
+
+- **Without cache**: each step recomputes all $t$ positions: $O(T^2)$ token computations to generate $T$ tokens.
+- **With cache**: each step computes one new $q, k, v$ and attends to the cached keys and values.
+
+. . .
+
+Memory per token: $2 \times L \times n_{kv} \times d_{\text{head}} \times$ bytes, which grows linearly with the context.
+
+::: lecture
+Without a cache, generating $T$ tokens sends $1 + 2 + \cdots + T = O(T^2)$ positions through the whole network. With the cache, each step sends a single position through the network, and only its attention looks at the $t$ cached keys and values, at a cost $O(t)$. In the memory formula, the factor 2 counts the keys and the values, $L$ is the number of layers and $n_{kv}$ the number of key/value heads, which is why GQA and MLA reduce the cache.
+:::
+
+## A cached attention layer
+<!-- type: example -->
+
+```{python}
+#| eval: true
+class CachedAttention(nn.Module):
+    def __init__(self, d, n_heads):
+        super().__init__()
+        self.h, self.qkv, self.o = n_heads, nn.Linear(d, 3 * d, bias=False), nn.Linear(d, d, bias=False)
+    def forward(self, x, cache=None):
+        B, T, D = x.shape
+        q, k, v = (t.view(B, T, self.h, -1).transpose(1, 2) for t in self.qkv(x).chunk(3, -1))
+        if cache is not None:
+            k, v = torch.cat([cache[0], k], 2), torch.cat([cache[1], v], 2)
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=cache is None)
+        return self.o(out.transpose(1, 2).reshape(B, T, D)), (k, v)
+
+attn, x = CachedAttention(256, 8).eval(), torch.randn(1, 300, 256)
+with torch.no_grad():
+    t0 = time.perf_counter(); [attn(x[:, :t + 1]) for t in range(300)]; t1 = time.perf_counter()
+    cache = None
+    for t in range(300):
+        _, cache = attn(x[:, t:t + 1], cache)
+    t2 = time.perf_counter()
+print(f"without cache: {1000 * (t1 - t0):.0f} ms   with cache: {1000 * (t2 - t1):.0f} ms")
+```
+
+## KV cache memory
+<!-- type: example -->
+
+```{python}
+#| eval: true
+tokens, bf16 = 128_000, 2
+caches = {   # numbers stored per token and per layer, times the number of layers
+    "Llama 3 70B, GQA (8 KV heads)":     2 * 8 * 128 * 80,     # K and V, 8 heads of dim 128, 80 layers
+    "same model with MHA (64 KV heads)": 2 * 64 * 128 * 80,
+    "DeepSeek-V3, MLA (latent of 576)":  576 * 61,             # one shared latent, 61 layers
+}
+for name, per_token in caches.items():
+    print(f"{name:36} {per_token * tokens * bf16 / 1e9:6.1f} GB for 128k tokens")
+```
+
+. . .
+
+The cache of one long conversation can exceed the weights of the model. **PagedAttention** (vLLM, 2023) stores it in fixed-size pages, like virtual memory, so many requests share the GPU without fragmentation.
+
+::: lecture
+For Llama 3 70B, the cache holds $2 \times 8 \times 128 \times 80 = 163{,}840$ numbers per token, 320 KB in bf16. At 128k tokens it takes about 42 GB, close to a third of the 141 GB of the weights, and it would be eight times larger without GQA. PagedAttention (Kwon et al., 2023) allocates the cache in blocks of a fixed number of tokens, so that no memory is reserved in advance for the maximum length of each request, and blocks can be shared between requests that start with the same prompt.
+:::
+
+## Speculative decoding
+<!-- type: content -->
+
+A small **draft** model proposes $k$ tokens; the large **target** model checks all of them in **one** forward pass (Leviathan et al., 2023; Chen et al., 2023).
+
+. . .
+
+Draft token $x \sim q$ is **accepted** with probability $\min\!\left(1, \frac{p(x)}{q(x)}\right)$. At the first rejection, sample a replacement from $\frac{\max(0,\, p - q)}{\| \max(0,\, p - q) \|_1}$ and stop.
+
+. . .
+
+**Theorem**: the output is distributed **exactly** as samples from the target $p$. Speed-up: with acceptance rate $\alpha$, each target pass produces $\frac{1 - \alpha^{k+1}}{1 - \alpha}$ tokens on average.
+
+::: lecture
+Checking $k$ tokens in one pass costs about as much time as generating one, because the step is memory-bound: the weights are read once, whether they process one position or five. If the target accepts the first $j$ draft tokens, the step produces $j + 1$ tokens: the accepted ones, and one more from the target, which is the replacement at the first rejection, or an extra token sampled from $p$ when all the draft tokens are accepted. The acceptance rule is a form of rejection sampling. The probability of producing a token $x$ is the probability of drafting and accepting it, $q(x) \min(1, p(x)/q(x)) = \min(p(x), q(x))$, plus the probability of a rejection times the residual distribution. The probability of a rejection is $1 - \sum_x \min(p(x), q(x)) = \sum_x \max(0, p(x) - q(x))$, which is exactly the normalizer of the residual, so the second term is $\max(0, p(x) - q(x))$, and the two terms add up to $p(x)$. The formula for the speed-up assumes that each draft token is accepted independently, with probability $\alpha$.
+:::
+
+## Speculative sampling is exact
+<!-- type: example -->
+
+```{python}
+#| eval: true
+_ = torch.manual_seed(0)
+p = torch.tensor([0.5, 0.3, 0.15, 0.05])      # target model
+q = torch.tensor([0.25, 0.25, 0.25, 0.25])    # draft model
+n = 200_000
+x = torch.multinomial(q, n, replacement=True)                              # draft proposals
+accept = torch.rand(n) < (p[x] / q[x]).clamp(max=1)
+residual = (p - q).clamp(min=0); residual /= residual.sum()
+y = torch.where(accept, x, torch.multinomial(residual, n, replacement=True))
+print("target p:          ", [round(v, 3) for v in p.tolist()])
+print("speculative output:", [round(v, 3) for v in (torch.bincount(y, minlength=4) / n).tolist()])
+print(f"acceptance rate: {accept.float().mean():.2f} (theory: sum of min(p, q) = {torch.minimum(p, q).sum():.2f})")
+```
+
+## Variants of speculative decoding
+<!-- type: content -->
+
+- **Medusa** (2024): extra heads on the target model predict several future tokens; no separate draft model.
+- **EAGLE** (2024): a light draft head that reads the target's hidden states.
+- **Multi-token prediction** (DeepSeek-V3): trained to predict 2 tokens at once, then reused for speculative decoding at inference.
+
+. . .
+
+Speculative decoding trades extra compute (idle anyway) for fewer sequential steps.
+
+::: lecture
+Medusa (Cai et al., 2024) adds several decoding heads to the last hidden state of the target model, each one predicting a token further ahead, and checks the candidates with a tree of attention in one pass. EAGLE (Li et al., 2024) trains a small autoregressive head on the hidden states of the target model, which makes its guesses much more accurate than those of an independent small model. DeepSeek-V3 is trained with additional multi-token prediction modules, which enrich the training signal, and these modules can serve as the draft at inference.
+:::
+
+::: {.lecture .notebook}
+## Lab: fast inference {#lab-inference .lab}
+
+### The KV cache
+
+During generation, the keys and values of past tokens never change: store them, and process only the new token at each step. We reuse the `CachedAttention` layer of the slides and check that it gives the same outputs as recomputing everything.
+
+```{python}
+torch.manual_seed(0)
+attn = CachedAttention(256, 8).eval()
+x = torch.randn(1, 200, 256)
+with torch.no_grad():
+    t0 = time.perf_counter()
+    full = [attn(x[:, :t + 1])[0][:, -1] for t in range(200)]          # recompute everything at each step
+    t_full = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    cache, cached = None, []
+    for t in range(200):
+        y, cache = attn(x[:, t:t + 1], cache)                           # one new token per step
+        cached.append(y[:, -1])
+    t_cached = time.perf_counter() - t0
+print(f"max difference {(torch.stack(full) - torch.stack(cached)).abs().max():.1e}; "
+      f"time without cache {1000 * t_full:.0f} ms, with cache {1000 * t_cached:.0f} ms")
+```
+
+With a cache, the new query attends to all the cached keys, so no mask is needed for a single new token: this is why the layer only sets `is_causal` when there is no cache.
+
+The same comparison with the real model: `use_cache=False` makes Hugging Face recompute the whole sequence at every step.
+
+```{python}
+prompt = tok(moliere[:400], return_tensors="pt").to(DEVICE)
+N_NEW = 64
+outputs = {}
+for use_cache in [True, False]:
+    sync(); t0 = time.perf_counter()
+    outputs[use_cache] = model.generate(**prompt, max_new_tokens=N_NEW, min_new_tokens=N_NEW, do_sample=False,
+                                        use_cache=use_cache, pad_token_id=tok.eos_token_id)
+    sync()
+    print(f"use_cache={use_cache!s:5}: {N_NEW} tokens in {time.perf_counter() - t0:.1f}s")
+print("same tokens with and without the cache:", torch.equal(outputs[True], outputs[False]))
+print(tok.decode(outputs[True][0, prompt.input_ids.shape[1]:])[:300])
+```
+
+Both runs produce the same tokens, and with this prompt of 135 tokens the cache makes the generation of 64 tokens more than twice as fast; the gap grows with the length of the sequence, since without a cache each step reprocesses everything. The text itself shows a classic failure of greedy decoding with a base model: it soon falls into a loop. Sampling with a temperature (Part 1) avoids it, but greedy decoding is the right choice for this test, since it makes the two runs comparable token by token.
+
+### KV cache memory
+
+Per token, the cache stores one key and one value vector per layer and per key/value head: $2 \times L \times G \times d_{\text{head}}$ numbers. We read the cache of Qwen after a forward pass and compare with the formula, then compute the cache of large models at 128k tokens.
+
+```{python}
+with torch.no_grad():
+    cache = model(eval_ids[:, :500], use_cache=True).past_key_values
+layer0 = cache.layers[0]
+measured = sum(l.keys.numel() + l.values.numel() for l in cache.layers) * 4      # float32
+formula = 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * HEAD_DIM * 500 * 4
+print(f"keys of layer 0: shape {tuple(layer0.keys.shape)} = (batch, KV heads, tokens, head dim)")
+print(f"cache for 500 tokens: measured {measured / 2**20:.2f} MB, formula {formula / 2**20:.2f} MB")
+
+
+def kv_cache_gb(layers, kv_heads, head_dim, tokens=131072, bytes_per=2):
+    return 2 * layers * kv_heads * head_dim * tokens * bytes_per / 1e9
+
+
+print(pd.DataFrame([
+    {"model": "Qwen2.5-0.5B (GQA, 2 KV heads)", "weights (GB, bf16)": 1.0, "KV cache at 128k (GB)": kv_cache_gb(24, 2, 64)},
+    {"model": "Llama 3 8B (GQA, 8 KV heads)", "weights (GB, bf16)": 16, "KV cache at 128k (GB)": kv_cache_gb(32, 8, 128)},
+    {"model": "Llama 3 70B (GQA, 8 KV heads)", "weights (GB, bf16)": 141, "KV cache at 128k (GB)": kv_cache_gb(80, 8, 128)},
+    {"model": "70B without GQA (64 KV heads)", "weights (GB, bf16)": 141, "KV cache at 128k (GB)": kv_cache_gb(80, 64, 128)},
+]).set_index("model").round(1).to_string())
+```
+
+For one long conversation, the cache of an 8B model outweighs its weights. Without GQA, a 70B model would need 344 GB of cache per 128k-token request.
+
+### Speculative sampling is exact
+
+A draft model proposes $x \sim q$; the target accepts it with probability $\min(1, p(x)/q(x))$, and otherwise samples from the residual $\max(0, p - q)$, normalized. The output follows $p$ exactly, and the acceptance rate is $\sum_x \min(p(x), q(x))$. We repeat the simulation of the slides with a draft that is not uniform.
+
+```{python}
+_ = torch.manual_seed(0)
+p = torch.tensor([0.40, 0.25, 0.15, 0.10, 0.06, 0.04])     # target model
+q = torch.tensor([0.20, 0.40, 0.10, 0.20, 0.05, 0.05])     # draft model
+n = 500_000
+x = torch.multinomial(q, n, replacement=True)                              # draft proposals
+accept = torch.rand(n) < (p[x] / q[x]).clamp(max=1)
+residual = (p - q).clamp(min=0)
+residual /= residual.sum()
+y = torch.where(accept, x, torch.multinomial(residual, n, replacement=True))
+print(pd.DataFrame({"target p": p, "draft q": q, "speculative output": torch.bincount(y, minlength=6) / n}).round(3).T.to_string())
+```
+
+```{python}
+print(f"acceptance rate: {accept.float().mean():.3f} (theory: {torch.minimum(p, q).sum():.3f})")
+alpha = torch.minimum(p, q).sum().item()
+for k in [1, 2, 4, 8]:
+    print(f"k = {k}: on average {(1 - alpha ** (k + 1)) / (1 - alpha):.2f} tokens per target forward pass")
+```
+
+### Speculative decoding with real models
+
+Draft: `Qwen2.5-0.5B-Instruct`. Target: `Qwen2.5-1.5B-Instruct`. They share the tokenizer, which speculative decoding requires. We implement the **greedy** version: the draft proposes $k$ tokens; the target scores the prompt and all $k$ proposals in **one** forward pass; we keep the longest prefix on which the target's argmax agrees, plus the target's own next token. The output is the target's greedy output; only the number of sequential target passes changes.
+
+```{python}
+del model, cache, out, mlp, norm_layer, layer0, hidden, h   # free memory for the two instruct models
+free_memory()
+dtype = torch.float32 if DEVICE == "cpu" else torch.bfloat16
+draft = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2.5-0.5B-Instruct", dtype=dtype, device_map=DEVICE).eval()
+target = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2.5-1.5B-Instruct", dtype=dtype, device_map=DEVICE).eval()
+chat_tok = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B-Instruct")
+
+
+@torch.no_grad()
+def speculative_greedy(ids, max_new_tokens=64, k=4):
+    start, target_passes, accepted = ids.shape[1], 0, []
+    while ids.shape[1] - start < max_new_tokens:
+        proposal = draft.generate(ids, max_new_tokens=k, do_sample=False, repetition_penalty=1.0,
+                                  pad_token_id=chat_tok.eos_token_id)[:, ids.shape[1]:]
+        logits = target(torch.cat([ids, proposal], dim=1)).logits[:, ids.shape[1] - 1:]   # one pass, k + 1 positions
+        target_passes += 1
+        choice = logits.argmax(-1)                                                       # target's greedy tokens
+        n_ok = int((choice[0, :proposal.shape[1]] == proposal[0]).long().cumprod(0).sum())
+        ids = torch.cat([ids, proposal[:, :n_ok], choice[:, n_ok:n_ok + 1]], dim=1)
+        accepted.append(n_ok)
+        if chat_tok.eos_token_id in ids[0, start:].tolist() or "<|im_end|>" in chat_tok.decode(ids[0, -k - 1:]):
+            break
+    return ids[:, start:start + max_new_tokens], target_passes, accepted
+
+
+messages = [{"role": "user", "content": "Explain in three sentences why the KV cache speeds up text generation."}]
+ids = chat_tok.apply_chat_template(messages, add_generation_prompt=True, return_tensors="pt", return_dict=True)["input_ids"].to(DEVICE)
+
+sync(); t0 = time.perf_counter()
+# Qwen's generation config adds a repetition penalty (1.05), applied even in greedy mode: disable it,
+# so that plain decoding and our speculative loop compute the same argmax.
+reference = target.generate(ids, max_new_tokens=64, do_sample=False, repetition_penalty=1.0,
+                            pad_token_id=chat_tok.eos_token_id)[:, ids.shape[1]:]
+sync(); t_plain = time.perf_counter() - t0
+sync(); t0 = time.perf_counter()
+spec, passes, accepted = speculative_greedy(ids)
+sync(); t_spec = time.perf_counter() - t0
+
+n = min(reference.shape[1], spec.shape[1])
+agree = (reference[0, :n] == spec[0, :n]).float().mean().item()
+print(chat_tok.decode(spec[0], skip_special_tokens=True), "\n")
+print(f"tokens identical to the target's greedy output: {100 * agree:.0f}%")
+print(f"target forward passes: {passes} for {spec.shape[1]} tokens (plain decoding: {reference.shape[1]})")
+print(f"draft tokens accepted per round (k = 4): {accepted}, mean {np.mean(accepted):.2f}")
+print(f"wall clock: plain {t_plain:.1f}s, speculative (our Python loop) {t_spec:.1f}s")
+```
+
+The output is exactly the target's greedy output, and the number of sequential target passes drops by a factor of about 3, as predicted by the acceptance rate. (A detail that matters: without `repetition_penalty=1.0`, `generate` silently applies the penalty of Qwen's generation config, and the two decoders disagree from the second token on.) Our Python loop does not reuse the KV cache across rounds (each round recomputes the target over the whole sequence), so the wall-clock gain is not representative. Hugging Face implements the same algorithm with caches, under the name *assisted generation*:
+
+```{python}
+for label, kwargs in [("target alone", {}), ("target + draft (assisted generation)", {"assistant_model": draft})]:
+    sync(); t0 = time.perf_counter()
+    out = target.generate(ids, max_new_tokens=64, do_sample=False, repetition_penalty=1.0, pad_token_id=chat_tok.eos_token_id, **kwargs)
+    sync()
+    print(f"{label:38}: {time.perf_counter() - t0:.1f}s for {out.shape[1] - ids.shape[1]} tokens")
+```
+
+On this machine, assisted generation is slower than the target alone. Speculative decoding pays off when the target is **memory-bound** (big model, small batch), so that checking $k + 1$ tokens costs about the same as generating one, and when the draft is much cheaper than the target. Here the draft is only 3 times smaller, and on a laptop GPU even the 1.5B target is not memory-bound. Production systems pair a 70B target with a 1B draft, or use EAGLE or MTP heads that cost almost nothing.
+:::
+
+## Interview: tuning speculative decoding {.interview}
+<!-- type: interview -->
+
+A draft model costs 5% of a forward pass of the target, and each draft token is accepted with probability 0.8. How many tokens should the draft propose per round, and what speed-up can you expect?
+
+A colleague enables speculative decoding on a server that runs batches of 128 sequences, and the throughput drops. Why?
+
+::: answer
+**Tokens per round.** Assume, as on the slides, that each draft token is accepted independently with probability $\alpha$. A round with $k$ draft tokens produces the accepted prefix plus one token from the target, so the expected number of tokens per round is
+$$1 + \alpha + \alpha^2 + \cdots + \alpha^k = \frac{1 - \alpha^{k+1}}{1 - \alpha}.$$
+It is bounded by $1 / (1 - \alpha) = 5$ for $\alpha = 0.8$: long drafts are mostly wasted, since the probability that the $i$-th draft token survives is $\alpha^i$.
+
+**Cost per round and speed-up.** A round costs $k$ draft steps and one target pass over $k + 1$ positions. When the target is memory-bound, this pass costs about as much as a single decoding step, since the weights are read once for all the positions. Measuring time in target steps, with $c$ the relative cost of a draft step, the speed-up is (Leviathan et al., 2023)
+$$\text{speed-up}(k) = \frac{1 - \alpha^{k+1}}{(1 - \alpha)(1 + kc)}.$$
+With $\alpha = 0.8$ and $c = 0.05$: 1.71 for $k = 1$, 2.22 for $k = 2$, 2.80 for $k = 4$, 3.09 for $k = 8$ (the optimum, very flat between 6 and 10), and back down to 2.72 for $k = 16$. So the answer is $k \approx 6$ to 8 and a speed-up of about 3. The optimum is flat, which is good news, because $\alpha$ is not a constant.
+
+**Where $\alpha$ comes from.** For one token, the acceptance probability is $\sum_x \min(p(x), q(x)) = 1 - \mathrm{TV}(p, q)$, one minus the total variation distance between the target and the draft (the lab checks it). It depends on the content: high on code, boilerplate or when the answer copies the prompt, low on creative text; it also decreases at higher temperatures, and real acceptances are not independent along a draft. Production systems therefore adapt $k$ on the fly, or draft a tree of candidates and verify all its branches in one pass with a suitable attention mask. Whatever the draft, the output distribution is exactly that of the target: the draft only affects the speed.
+
+**Why throughput drops at batch 128.** The whole method rests on the fact that verifying $k + 1$ positions costs no more than generating one, which holds because a decoding step at a small batch leaves the compute units idle. Each token of a batch performs about 1 FLOP per byte of weights read (2 FLOPs per weight in bfloat16), while an H100 needs about 300 FLOPs per byte to be compute-bound (see the KV cache question of Part 1). A batch of 128 sequences with $k = 4$ makes the target process 640 positions per step: the step is now compute-bound and costs about $640 / 300 \approx 2$ times a normal step, and the rejected draft tokens are computation thrown away. Add the cost of the draft model, its own KV cache, and the bookkeeping of sequences that advance by different numbers of tokens, and the throughput falls. Speculative decoding is a latency optimization for small batches, which spends idle compute; at large batch there is no idle compute to spend. Servers therefore reduce $k$ or turn speculation off as the batch grows.
+
+**Variants a strong candidate mentions.** Drafts that read the hidden states of the target (EAGLE, Medusa, the multi-token prediction modules of DeepSeek-V3, previous slide) cost much less than an independent small model, so $c$ is close to 0 and the speed-up approaches $(1 - \alpha^{k+1})/(1 - \alpha)$. For tasks that copy from the context, such as editing code or summarizing, a draft made of n-grams looked up in the prompt costs nothing and can be accepted very often.
+:::

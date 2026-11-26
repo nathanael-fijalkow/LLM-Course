@@ -1733,6 +1733,471 @@ var Anim;
     }
     Anim.views["residual"] = mountResidual;
 })(Anim || (Anim = {}));
+// Optimizers on 2D loss landscapes. Python computes the landscape (filled contour bands, as SVG paths
+// in data coordinates) and the trajectory of every optimizer; this view only draws them. Each step of
+// the player shows a scene (a landscape) and, for every run, how many iterations are drawn: when the
+// presenter clicks Next, the new iterations are drawn progressively, so that the optimizers race.
+var Anim;
+(function (Anim) {
+    const OW = 1500, OH = 600, PANEL_W = 860, PANEL_H = 540, OX = 20, OY = 30;
+    const OPT_STYLE = `
+.anim .op-legend { transition: opacity 0.4s ease; }
+`;
+    function mountOptim(host, raw) {
+        const data = raw;
+        if (!document.getElementById("optim-style")) {
+            const style = document.createElement("style");
+            style.id = "optim-style";
+            style.textContent = OPT_STYLE;
+            document.head.appendChild(style);
+        }
+        const svg = Anim.el("svg", { viewBox: `0 0 ${OW} ${OH}`, role: "img", "aria-label": "Optimizers on a loss landscape" });
+        host.appendChild(svg);
+        const uid = Math.random().toString(36).slice(2, 8);
+        const defs = Anim.el("defs", {}, svg);
+        const clip = Anim.el("clipPath", { id: `op-clip-${uid}` }, defs);
+        const clipRect = Anim.el("rect", {}, clip);
+        const land = Anim.el("g", {}, svg);
+        const trails = Anim.el("g", { "clip-path": `url(#op-clip-${uid})` }, svg);
+        const curves = Anim.el("g", {}, svg);
+        const frame = Anim.el("g", {}, svg);
+        let scene = -1;
+        let shown = []; // iterations currently drawn, per run
+        let lastStep = -1;
+        let anim = 0; // requestAnimationFrame handle
+        // Geometry of the current scene
+        let px = OX, py = OY, pw = PANEL_W, ph = PANEL_H, lx0 = 0, lx1 = 0, ly0 = 0, ly1 = 0;
+        let toX = (x) => x, toY = (y) => y;
+        let gx = (k) => k, gy = (g) => g;
+        let trailNodes = [];
+        const setScene = (k) => {
+            var _a;
+            scene = k;
+            const s = data.scenes[k];
+            Anim.clear(land);
+            Anim.clear(trails);
+            Anim.clear(curves);
+            Anim.clear(frame);
+            const [x0, x1, y0, y1] = s.box;
+            // the landscape panel keeps the aspect ratio of the box, inside PANEL_W x PANEL_H
+            const scale = Math.min(PANEL_W / (x1 - x0), PANEL_H / (y1 - y0));
+            pw = scale * (x1 - x0);
+            ph = scale * (y1 - y0);
+            px = OX + (PANEL_W - pw) / 2;
+            py = OY + (PANEL_H - ph) / 2;
+            toX = (x) => px + (x - x0) * scale;
+            toY = (y) => py + (y1 - y) * scale;
+            for (const [key, value] of Object.entries({ x: px, y: py, width: pw, height: ph })) {
+                clipRect.setAttribute(key, String(value));
+            }
+            const inner = Anim.el("g", { "clip-path": `url(#op-clip-${uid})` }, land);
+            Anim.el("rect", { x: px, y: py, width: pw, height: ph, fill: "#002b36" }, inner);
+            const g = Anim.el("g", { transform: `translate(${px - x0 * scale} ${py + y1 * scale}) scale(${scale} ${-scale})` }, inner);
+            for (const band of s.bands) {
+                Anim.el("path", { d: band.d, fill: "#2aa198", "fill-opacity": (0.05 + 0.55 * (1 - band.t) ** 1.4).toFixed(3), "fill-rule": "evenodd", stroke: "none" }, g);
+            }
+            for (const d of s.lines) {
+                Anim.el("path", { d, fill: "none", stroke: "#93a1a1", "stroke-opacity": 0.28, "stroke-width": 1, "vector-effect": "non-scaling-stroke" }, g);
+            }
+            Anim.el("rect", { x: px, y: py, width: pw, height: ph, fill: "none", stroke: "#93a1a1", "stroke-opacity": 0.5 }, land);
+            Anim.el("text", { x: px + 10, y: py + 26, fill: "#eee8d5", "font-size": 22, stroke: "#002b36", "stroke-width": 5, "paint-order": "stroke" }, land, s.title);
+            const [sx, sy] = s.runs[0].points[0]; // every run starts there
+            Anim.el("circle", { cx: toX(sx), cy: toY(sy), r: 8, fill: "#fdf6e3", stroke: "#002b36", "stroke-width": 2 }, land);
+            for (const [mx, my] of s.minima) {
+                Anim.el("polygon", { points: Anim.star(toX(mx), toY(my), 12), fill: "#eee8d5", stroke: "#002b36", "stroke-width": 1.5 }, land);
+            }
+            // loss panel: iterations against log10(loss - minimum)
+            lx0 = OX + PANEL_W + 110;
+            lx1 = OW - 20;
+            ly0 = OY + 20;
+            ly1 = OY + PANEL_H - 40;
+            const nmax = Math.max(...s.runs.map((r) => r.points.length - 1));
+            const [g0, g1] = s.gapRange;
+            gx = (k) => lx0 + (k / nmax) * (lx1 - lx0);
+            gy = (v) => {
+                const l = Math.log10(Math.max(v, 10 ** (g0 - 1)));
+                return ly1 - ((Math.min(Math.max(l, g0), g1) - g0) / (g1 - g0)) * (ly1 - ly0);
+            };
+            Anim.el("line", { x1: lx0, x2: lx1, y1: ly1, y2: ly1, stroke: "#93a1a1" }, frame);
+            Anim.el("line", { x1: lx0, x2: lx0, y1: ly0, y2: ly1, stroke: "#93a1a1" }, frame);
+            const every = g1 - g0 > 6 ? 2 : 1;
+            for (let e = Math.ceil(g0); e <= g1; e += every) {
+                const y = gy(10 ** e);
+                Anim.el("line", { x1: lx0, x2: lx1, y1: y, y2: y, stroke: "#93a1a1", "stroke-opacity": 0.15 }, frame);
+                Anim.el("text", { x: lx0 - 8, y: y + 6, fill: "#93a1a1", "font-size": 17, "text-anchor": "end" }, frame, `10${superscript(e)}`);
+            }
+            for (const k of [0, nmax / 2, nmax]) {
+                Anim.el("text", { x: gx(k), y: ly1 + 24, fill: "#93a1a1", "font-size": 17, "text-anchor": "middle" }, frame, String(Math.round(k)));
+            }
+            Anim.el("text", { x: (lx0 + lx1) / 2, y: ly1 + 50, fill: "#93a1a1", "font-size": 18, "text-anchor": "middle" }, frame, (_a = s.xlabel) !== null && _a !== void 0 ? _a : "iteration");
+            Anim.el("text", { x: lx0 - 70, y: (ly0 + ly1) / 2, fill: "#93a1a1", "font-size": 18, "text-anchor": "middle", transform: `rotate(-90 ${lx0 - 70} ${(ly0 + ly1) / 2})` }, frame, "loss − minimum (log scale)");
+            trailNodes = s.runs.map((r, j) => {
+                const path = Anim.el("path", { fill: "none", stroke: r.color, "stroke-width": 3, "stroke-linejoin": "round", "stroke-linecap": "round" }, trails);
+                const dot = Anim.el("circle", { r: 7, fill: r.color, stroke: "#fdf6e3", "stroke-width": 2 }, trails);
+                const curve = Anim.el("path", { fill: "none", stroke: r.color, "stroke-width": 3, "stroke-linejoin": "round" }, curves);
+                const label = Anim.el("text", { class: "op-legend", x: lx1 - 4, y: ly0 + 4 + 28 * j, fill: r.color, "font-size": 20, "text-anchor": "end", "font-weight": "bold", stroke: "#002b36", "stroke-width": 5, "paint-order": "stroke" }, curves, r.name);
+                return { path, dot, curve, label };
+            });
+            shown = s.runs.map(() => 0);
+        };
+        // Draw run j up to iteration t (fractional: the last segment is drawn in part)
+        const drawRun = (j, t) => {
+            const r = data.scenes[scene].runs[j];
+            const node = trailNodes[j];
+            const visible = t > 0;
+            for (const n of [node.path, node.dot, node.curve, node.label]) {
+                n.style.opacity = visible ? "1" : "0";
+            }
+            if (!visible) {
+                return;
+            }
+            // 0 < t < 1 (the first frames of a run that grows from 0) shows the starting point only
+            const last = Math.max(0, Math.min(Math.floor(t - 1), r.points.length - 1));
+            const frac = Math.max(0, Math.min(t - 1 - last, 1));
+            const pts = r.points.slice(0, last + 1);
+            const gaps = r.gap.slice(0, last + 1);
+            if (frac > 0 && last + 1 < r.points.length) {
+                const [ax, ay] = r.points[last], [bx, by] = r.points[last + 1];
+                pts.push([ax + frac * (bx - ax), ay + frac * (by - ay)]);
+                gaps.push(Math.exp(Math.log(Math.max(r.gap[last], 1e-300)) * (1 - frac) + Math.log(Math.max(r.gap[last + 1], 1e-300)) * frac));
+            }
+            node.path.setAttribute("d", "M " + pts.map(([x, y]) => `${toX(x).toFixed(1)} ${toY(y).toFixed(1)}`).join(" L "));
+            const [ex, ey] = pts[pts.length - 1];
+            node.dot.setAttribute("cx", toX(ex).toFixed(1));
+            node.dot.setAttribute("cy", toY(ey).toFixed(1));
+            node.curve.setAttribute("d", "M " + gaps.map((g, k) => `${gx(k).toFixed(1)} ${gy(g).toFixed(1)}`).join(" L "));
+        };
+        const draw = (i) => {
+            cancelAnimationFrame(anim);
+            const s = data.steps[i];
+            const forward = i === lastStep + 1 && s.scene === scene;
+            if (s.scene !== scene) {
+                setScene(s.scene);
+            }
+            const from = forward ? shown.slice() : s.n.map(() => 0);
+            const target = s.n.map((n) => n);
+            lastStep = i;
+            const growing = target.some((n, j) => n > from[j] + 1);
+            if (!forward || !growing) {
+                target.forEach((n, j) => drawRun(j, n));
+                shown = target;
+                return;
+            }
+            // Animate: about 1.6 s for the longest growth, with an ease-in-out
+            const span = Math.max(...target.map((n, j) => n - from[j]));
+            const duration = Math.min(2600, 700 + 12 * span);
+            const start = performance.now();
+            const tick = (now) => {
+                const u = Math.min(1, (now - start) / duration);
+                const e = u < 0.5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2;
+                target.forEach((n, j) => drawRun(j, n > from[j] ? from[j] + e * (n - from[j]) : n));
+                if (u < 1) {
+                    anim = requestAnimationFrame(tick);
+                }
+            };
+            shown = target;
+            anim = requestAnimationFrame(tick);
+        };
+        return new Anim.Player(host, data.steps, draw);
+    }
+    function superscript(e) {
+        const digits = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+        return (e < 0 ? "⁻" : "") + String(Math.abs(e)).split("").map((c) => digits[Number(c)]).join("");
+    }
+    Anim.views["optim"] = mountOptim;
+})(Anim || (Anim = {}));
+// Muon's Newton-Schulz iteration. Left: the image of the unit circle by a 2 x 2 momentum matrix, an
+// ellipse whose half-axes are its singular values; the iteration turns it into a circle without moving
+// its axes. Right: what the iteration does to the singular values of a larger gradient matrix, through
+// the polynomial applied k times. Python computes every step; this view interpolates between them.
+var Anim;
+(function (Anim) {
+    const MW = 1500, MH = 560;
+    const CX = 270, CY = 280, R = 105; // the unit circle
+    const QX0 = 680, QX1 = 1460, QY0 = 40, QY1 = 470; // the panel of singular values
+    function mountMuon(host, raw) {
+        const data = raw;
+        const svg = Anim.el("svg", { viewBox: `0 0 ${MW} ${MH}`, role: "img", "aria-label": "Newton-Schulz orthogonalization" });
+        host.appendChild(svg);
+        const lx = (s) => QX0 + ((Math.log10(s) - Math.log10(data.xmin)) / -Math.log10(data.xmin)) * (QX1 - QX0);
+        const ly = (s) => QY1 - (Math.min(s, data.ymax) / data.ymax) * (QY1 - QY0);
+        // Left: axes, unit circle, the ellipse and its half-axes
+        Anim.el("line", { x1: CX - 2.4 * R, x2: CX + 2.4 * R, y1: CY, y2: CY, stroke: "#93a1a1", "stroke-opacity": 0.3 }, svg);
+        Anim.el("line", { x1: CX, x2: CX, y1: CY - 2.4 * R, y2: CY + 2.4 * R, stroke: "#93a1a1", "stroke-opacity": 0.3 }, svg);
+        Anim.el("circle", { cx: CX, cy: CY, r: R, fill: "none", stroke: "#eee8d5", "stroke-dasharray": "6 6", "stroke-opacity": 0.7 }, svg);
+        Anim.el("text", { x: CX + 0.72 * R, y: CY + 0.95 * R, fill: "#eee8d5", "font-size": 18, "fill-opacity": 0.8 }, svg, "unit circle");
+        const ellipse = Anim.el("path", { fill: "#cb4b16", "fill-opacity": 0.3, stroke: "#cb4b16", "stroke-width": 3 }, svg);
+        const axis1 = Anim.el("line", { stroke: "#268bd2", "stroke-width": 4, "stroke-linecap": "round" }, svg);
+        const axis2 = Anim.el("line", { stroke: "#859900", "stroke-width": 4, "stroke-linecap": "round" }, svg);
+        const text1 = Anim.el("text", { x: 20, y: MH - 50, fill: "#268bd2", "font-size": 21 }, svg);
+        const text2 = Anim.el("text", { x: 20, y: MH - 20, fill: "#859900", "font-size": 21 }, svg);
+        const title = Anim.el("text", { x: 20, y: 28, fill: "#eee8d5", "font-size": 22 }, svg);
+        // Right: frame, target band, identity, curve, dots
+        Anim.el("rect", { x: QX0, y: ly(1.2), width: QX1 - QX0, height: ly(0.7) - ly(1.2), fill: "#859900", "fill-opacity": 0.12 }, svg);
+        Anim.el("line", { x1: QX0, x2: QX1, y1: ly(1), y2: ly(1), stroke: "#859900", "stroke-dasharray": "8 6", "stroke-width": 2 }, svg);
+        Anim.el("text", { x: QX0 + 10, y: ly(1) - 10, fill: "#859900", "font-size": 18 }, svg, "exact orthogonalization U Vᵀ: every singular value becomes 1");
+        Anim.el("line", { x1: QX0, x2: QX1, y1: QY1, y2: QY1, stroke: "#93a1a1" }, svg);
+        Anim.el("line", { x1: QX0, x2: QX0, y1: QY0, y2: QY1, stroke: "#93a1a1" }, svg);
+        for (let e = Math.ceil(Math.log10(data.xmin)); e <= 0; e++) {
+            const x = lx(10 ** e);
+            Anim.el("line", { x1: x, x2: x, y1: QY1, y2: QY1 + 6, stroke: "#93a1a1" }, svg);
+            Anim.el("text", { x, y: QY1 + 28, fill: "#93a1a1", "font-size": 17, "text-anchor": "middle" }, svg, e === 0 ? "1" : `0.${"0".repeat(-e - 1)}1`);
+        }
+        for (const v of [0, 0.5, 1]) {
+            Anim.el("text", { x: QX0 - 10, y: ly(v) + 6, fill: "#93a1a1", "font-size": 17, "text-anchor": "end" }, svg, String(v));
+        }
+        Anim.el("text", { x: (QX0 + QX1) / 2, y: QY1 + 56, fill: "#93a1a1", "font-size": 18, "text-anchor": "middle" }, svg, "singular value of the normalized momentum (log scale)");
+        Anim.el("text", { x: QX0 - 45, y: (QY0 + QY1) / 2, fill: "#93a1a1", "font-size": 18, "text-anchor": "middle", transform: `rotate(-90 ${QX0 - 45} ${(QY0 + QY1) / 2})` }, svg, "after the iterations");
+        const curve = Anim.el("path", { fill: "none", stroke: "#cb4b16", "stroke-width": 3 }, svg);
+        const dots = data.sig0.map(() => Anim.el("circle", { r: 4.5, fill: "#268bd2", stroke: "#fdf6e3", "stroke-width": 1 }, svg));
+        const label = Anim.el("text", { x: QX1, y: QY0 - 10, fill: "#eee8d5", "font-size": 21, "text-anchor": "end" }, svg);
+        const [[u11, u12], [u21, u22]] = data.U;
+        let current = null;
+        let anim = 0;
+        const render = (M, s2, cv, sig) => {
+            const pts = [];
+            for (let k = 0; k <= 96; k++) {
+                const t = (2 * Math.PI * k) / 96;
+                const x = M[0][0] * Math.cos(t) + M[0][1] * Math.sin(t);
+                const y = M[1][0] * Math.cos(t) + M[1][1] * Math.sin(t);
+                pts.push(`${(CX + R * x).toFixed(1)} ${(CY - R * y).toFixed(1)}`);
+            }
+            ellipse.setAttribute("d", `M ${pts.join(" L ")} Z`);
+            const ax = (line, ux, uy, s) => {
+                line.setAttribute("x1", String(CX));
+                line.setAttribute("y1", String(CY));
+                line.setAttribute("x2", (CX + R * s * ux).toFixed(1));
+                line.setAttribute("y2", (CY - R * s * uy).toFixed(1));
+            };
+            ax(axis1, u11, u21, s2[0]);
+            ax(axis2, u12, u22, s2[1]);
+            text1.textContent = `σ₁ = ${s2[0].toFixed(2)}`;
+            text2.textContent = `σ₂ = ${s2[1].toFixed(s2[1] < 0.1 ? 3 : 2)}`;
+            curve.setAttribute("d", "M " + cv.map(([a, b]) => `${lx(a).toFixed(1)} ${ly(b).toFixed(1)}`).join(" L "));
+            dots.forEach((dot, k) => {
+                dot.setAttribute("cx", lx(data.sig0[k]).toFixed(1));
+                dot.setAttribute("cy", ly(sig[k]).toFixed(1));
+            });
+        };
+        const lerp = (a, b, u) => a + u * (b - a);
+        const draw = (i) => {
+            cancelAnimationFrame(anim);
+            const s = data.steps[i];
+            title.textContent = s.label;
+            label.textContent = "";
+            const from = current;
+            current = s;
+            if (!from) {
+                render(s.M, s.s2, s.curve, s.sig);
+                return;
+            }
+            const start = performance.now();
+            const tick = (now) => {
+                const u = Math.min(1, (now - start) / 900);
+                const e = u < 0.5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2;
+                const M = [0, 1].map((r) => [0, 1].map((c) => lerp(from.M[r][c], s.M[r][c], e)));
+                const s2 = [0, 1].map((k) => lerp(from.s2[k], s.s2[k], e));
+                const cv = s.curve.map(([a, b], k) => [a, lerp(from.curve[k][1], b, e)]);
+                const sig = s.sig.map((v, k) => lerp(from.sig[k], v, e));
+                render(M, s2, cv, sig);
+                if (u < 1) {
+                    anim = requestAnimationFrame(tick);
+                }
+            };
+            anim = requestAnimationFrame(tick);
+        };
+        return new Anim.Player(host, data.steps, draw);
+    }
+    Anim.views["muon"] = mountMuon;
+})(Anim || (Anim = {}));
+// Mixture of Experts (deck 02). Two views:
+// - "moe": the routing of one batch of tokens, step by step: router probabilities, top-k selection,
+//   dispatch to the expert queues with a capacity, combination with the gates; then a collapsed router.
+// - "moeload": the load of each expert during training, for several balancing strategies side by side.
+// The traces are computed in Python when the deck is rendered; these views only draw them.
+var Anim;
+(function (Anim) {
+    const MOE_STYLE = `
+.moe-move { transition: transform 0.8s ease, opacity 0.5s ease; }
+.moe-fade { transition: opacity 0.5s ease, fill-opacity 0.5s ease, stroke-opacity 0.5s ease; }
+.moe-fill { transition: fill-opacity 0.5s ease, fill 0.4s ease; }
+.moe-seg { transform-box: fill-box; transform-origin: left center; transition: transform 0.7s ease, opacity 0.4s ease; }
+`;
+    // Layout: tokens, heatmap of the router, gates, expert queues
+    const MW = 1200, MH = 452, TOP = 56, PITCH = 36, ROW_H = 30;
+    const X_TOK = 108, X_HM = 122, CELL = 42, X_GATE = 474, GATE_W = 92;
+    const X_Q = 630, QCOL = 71, CHIP_W = 66, CHIP_H = 28, CHIP_PITCH = 32.5;
+    const DIM = "#586e75";
+    function mountMoe(host, raw) {
+        const data = raw;
+        Anim.addStyle("moe-style", MOE_STYLE);
+        const T = data.tokens.length, E = data.n_experts;
+        const rowY = (t) => TOP + t * PITCH;
+        const qBottom = rowY(T - 1) + ROW_H; // the queues stand on the line of the last token
+        const qX = (e) => X_Q + e * QCOL;
+        const chipY = (slot) => qBottom - (slot + 1) * CHIP_PITCH + (CHIP_PITCH - CHIP_H);
+        const svg = Anim.el("svg", { viewBox: `0 0 ${MW} ${MH}`, role: "img", "aria-label": "Routing of a batch of tokens through a Mixture of Experts layer" });
+        host.appendChild(svg);
+        const head = (x, anchor, text) => Anim.el("text", { x, y: 20, fill: "#93a1a1", "font-size": 17, "text-anchor": anchor }, svg, text);
+        head(X_TOK, "end", "token");
+        head(X_HM + (E * CELL) / 2, "middle", "router probabilities");
+        const headGate = head(X_GATE + GATE_W / 2, "middle", "gates");
+        head(X_Q + (E * QCOL) / 2, "middle", "expert queues");
+        // expert labels, above the heatmap and below the queues
+        for (let e = 0; e < E; e++) {
+            Anim.el("text", { x: X_HM + e * CELL + CELL / 2, y: TOP - 8, fill: Anim.PALETTE[e], "font-size": 16, "font-weight": "bold", "text-anchor": "middle" }, svg, `E${e + 1}`);
+            Anim.el("line", { x1: qX(e) + 1, x2: qX(e) + CHIP_W - 1, y1: qBottom + 3, y2: qBottom + 3, stroke: Anim.PALETTE[e], "stroke-width": 3 }, svg);
+            Anim.el("text", { x: qX(e) + CHIP_W / 2, y: qBottom + 24, fill: Anim.PALETTE[e], "font-size": 16, "font-weight": "bold", "text-anchor": "middle" }, svg, `E${e + 1}`);
+        }
+        // tokens and heatmap cells
+        const cells = [];
+        const gateRows = [];
+        data.tokens.forEach((tok, t) => {
+            const y = rowY(t);
+            Anim.el("text", { x: X_TOK, y: y + ROW_H / 2 + 6, fill: "#eee8d5", "font-size": 18, "text-anchor": "end", "font-family": "monospace" }, svg, tok);
+            const row = [];
+            for (let e = 0; e < E; e++) {
+                const x = X_HM + e * CELL;
+                const rect = Anim.el("rect", { class: "moe-fill", x: x + 1, y, width: CELL - 2, height: ROW_H, rx: 3, fill: Anim.C.accent, "fill-opacity": 0.04 }, svg);
+                const ring = Anim.el("rect", { class: "moe-fade", x: x + 1, y, width: CELL - 2, height: ROW_H, rx: 3, fill: "none", stroke: "#fdf6e3", "stroke-width": 2.5, "stroke-opacity": 0 }, svg);
+                const text = Anim.el("text", { class: "moe-fade", x: x + CELL / 2, y: y + ROW_H / 2 + 5, fill: "#eee8d5", "font-size": 14, "text-anchor": "middle", "font-family": "monospace", opacity: 0 }, svg, "");
+                row.push({ rect, text, ring });
+            }
+            cells.push(row);
+            const frame = Anim.el("rect", { class: "moe-fade", x: X_GATE, y: y + 3, width: GATE_W, height: ROW_H - 6, rx: 3, fill: "rgba(255,255,255,0.05)", stroke: DIM, "stroke-opacity": 0, opacity: 0 }, svg);
+            const segs = [], labels = [];
+            for (let j = 0; j < data.k; j++) {
+                segs.push(Anim.el("rect", { class: "moe-seg", x: X_GATE, y: y + 3, width: GATE_W, height: ROW_H - 6, rx: 2, fill: Anim.C.accent, opacity: 0 }, svg));
+                labels.push(Anim.el("text", { class: "moe-fade", x: X_GATE, y: y + ROW_H / 2 + 5, fill: "#002b36", "font-size": 13, "font-weight": "bold", "text-anchor": "middle", opacity: 0 }, svg, ""));
+            }
+            gateRows.push({ segs, labels, frame });
+        });
+        // capacity line
+        const capY = qBottom - data.capacity * CHIP_PITCH + (CHIP_PITCH - CHIP_H) / 2 - 1;
+        const capacity = Anim.el("g", { class: "moe-fade", opacity: 0 }, svg);
+        Anim.el("line", { x1: X_Q - 8, x2: qX(E - 1) + CHIP_W + 8, y1: capY, y2: capY, stroke: Anim.C.probe, "stroke-width": 2, "stroke-dasharray": "7 5" }, capacity);
+        Anim.el("text", { x: X_Q - 12, y: capY + 5, fill: Anim.C.probe, "font-size": 15, "text-anchor": "end" }, capacity, `C = ${data.capacity}`);
+        // the chips of the token slots, one set per scenario; they fly from the heatmap to the queues
+        const chips = data.scenarios.map((r) => data.tokens.map((tok, t) => r.chosen[t].map((e, j) => {
+            const g = Anim.el("g", { class: "moe-move", opacity: 0 }, svg);
+            const box = Anim.el("rect", { x: 0, y: 0, width: CHIP_W, height: CHIP_H, rx: 5, fill: Anim.PALETTE[e], "fill-opacity": 0.9, stroke: "#002b36", "stroke-width": 1 }, g);
+            const label = Anim.el("text", { x: CHIP_W / 2, y: CHIP_H / 2 + 5, fill: "#002b36", "font-size": 14, "font-weight": "bold", "text-anchor": "middle", "font-family": "monospace" }, g, tok);
+            const cross = Anim.el("path", { d: `M 6 6 L ${CHIP_W - 6} ${CHIP_H - 6} M ${CHIP_W - 6} 6 L 6 ${CHIP_H - 6}`, stroke: Anim.C.miss, "stroke-width": 2.5, opacity: 0 }, g);
+            return { g, box, label, cross, e, t, j };
+        })).flat());
+        const place = (g, x, y) => {
+            g.style.transform = `translate(${x}px, ${y}px)`;
+        };
+        const draw = (i) => {
+            const s = data.steps[i];
+            const r = data.scenarios[s.scenario];
+            const lv = s.level;
+            headGate.style.opacity = lv >= 5 ? "1" : "0.35";
+            for (let t = 0; t < T; t++) {
+                const chosen = r.chosen[t];
+                for (let e = 0; e < E; e++) {
+                    const p = r.probs[t][e];
+                    const j = chosen.indexOf(e);
+                    const c = cells[t][e];
+                    const picked = lv >= 2 && j >= 0;
+                    c.rect.setAttribute("fill", picked ? Anim.PALETTE[e] : Anim.C.accent);
+                    c.rect.setAttribute("fill-opacity", String(lv >= 1 ? (lv >= 2 && !picked ? 0.12 : 0.1 + 0.85 * Math.sqrt(p)) * (picked ? 1 : 0.9) : 0.04));
+                    c.ring.setAttribute("stroke-opacity", picked ? "1" : "0");
+                    c.text.textContent = picked ? r.gates[t][j].toFixed(2) : p.toFixed(2).replace(/^0/, "");
+                    c.text.setAttribute("fill", picked ? "#002b36" : "#eee8d5");
+                    c.text.setAttribute("font-weight", picked ? "bold" : "normal");
+                    c.text.setAttribute("opacity", lv >= 1 && (picked || (lv < 2 && p >= 0.1)) ? "1" : "0");
+                }
+                // gates of the combination: one segment per chosen expert, a dropped slot is greyed out
+                const row = gateRows[t];
+                row.frame.setAttribute("opacity", lv >= 5 ? "1" : "0");
+                let x = X_GATE;
+                chosen.forEach((e, j) => {
+                    const w = r.gates[t][j] * GATE_W;
+                    const dropped = r.dropped[t][j];
+                    const seg = row.segs[j];
+                    seg.setAttribute("x", String(x));
+                    seg.setAttribute("width", String(Math.max(0, w - 1)));
+                    seg.setAttribute("fill", dropped ? DIM : Anim.PALETTE[e]);
+                    seg.style.opacity = lv >= 5 ? (dropped ? "0.35" : "1") : "0";
+                    seg.style.transform = lv >= 5 ? "scaleX(1)" : "scaleX(0)";
+                    const label = row.labels[j];
+                    label.setAttribute("x", String(x + w / 2));
+                    label.textContent = w > 26 ? `E${e + 1}` : "";
+                    label.setAttribute("fill", dropped ? "#93a1a1" : "#002b36");
+                    label.setAttribute("opacity", lv >= 5 ? "1" : "0");
+                    x += w;
+                });
+            }
+            capacity.setAttribute("opacity", lv >= 4 ? "1" : "0");
+            chips.forEach((list, sc) => {
+                for (const c of list) {
+                    const here = sc === s.scenario;
+                    const slot = data.scenarios[sc].slot[c.t][c.j];
+                    const dropped = data.scenarios[sc].dropped[c.t][c.j];
+                    if (here && lv >= 3) {
+                        place(c.g, qX(c.e), chipY(slot));
+                        c.g.style.opacity = lv >= 4 && dropped ? "0.75" : "1";
+                    }
+                    else {
+                        place(c.g, X_HM + c.e * CELL + (CELL - CHIP_W) / 2, rowY(c.t) + (ROW_H - CHIP_H) / 2);
+                        c.g.style.opacity = "0";
+                    }
+                    const out = here && lv >= 4 && dropped;
+                    c.box.setAttribute("fill", out ? "#073642" : Anim.PALETTE[c.e]);
+                    c.box.setAttribute("stroke", out ? Anim.C.miss : "#002b36");
+                    c.box.setAttribute("stroke-dasharray", out ? "5 3" : "none");
+                    c.box.setAttribute("stroke-width", out ? "2" : "1");
+                    c.label.setAttribute("fill", out ? "#93a1a1" : "#002b36");
+                    c.cross.setAttribute("opacity", out ? "0.8" : "0");
+                }
+            });
+        };
+        return new Anim.Player(host, data.steps, draw);
+    }
+    Anim.views["moe"] = mountMoe;
+    const LW = 1200, LH = 360, PANEL_W = 350, PANEL_GAP = 55, BASE = 330, BAR_TOP = 70;
+    function mountMoeLoad(host, raw) {
+        const data = raw;
+        Anim.addStyle("moe-style", MOE_STYLE);
+        const E = data.load[0][0].length;
+        const svg = Anim.el("svg", { viewBox: `0 0 ${LW} ${LH}`, role: "img", "aria-label": "Load of the experts during training" });
+        host.appendChild(svg);
+        const counter = Anim.el("text", { x: LW / 2, y: 22, fill: "#eee8d5", "font-size": 19, "text-anchor": "middle" }, svg, "");
+        const yOf = (f) => BASE - ((BASE - BAR_TOP) * f) / data.ymax;
+        const bars = [];
+        data.names.forEach((name, s) => {
+            const x0 = 22 + s * (PANEL_W + PANEL_GAP);
+            Anim.el("text", { x: x0 + PANEL_W / 2, y: 52, fill: Anim.C.accent, "font-size": 19, "font-weight": "bold", "text-anchor": "middle" }, svg, name);
+            const uniform = yOf(1 / E);
+            Anim.el("line", { x1: x0 - 4, x2: x0 + PANEL_W + 4, y1: BASE, y2: BASE, stroke: Anim.C.node, "stroke-width": 1 }, svg);
+            const bw = PANEL_W / E;
+            const row = [];
+            for (let e = 0; e < E; e++) {
+                const bar = Anim.el("rect", { class: "moe-seg", x: x0 + e * bw + 4, y: BAR_TOP, width: bw - 8, height: BASE - BAR_TOP, rx: 2, fill: Anim.PALETTE[e] }, svg);
+                bar.style.transformOrigin = "center bottom";
+                row.push(bar);
+                Anim.el("text", { x: x0 + e * bw + bw / 2, y: BASE + 20, fill: Anim.PALETTE[e], "font-size": 14, "text-anchor": "middle" }, svg, `E${e + 1}`);
+            }
+            bars.push(row);
+            Anim.el("line", { x1: x0 - 4, x2: x0 + PANEL_W + 4, y1: uniform, y2: uniform, stroke: "#fdf6e3", "stroke-width": 1.5, "stroke-dasharray": "6 4" }, svg);
+            if (s === 0) {
+                Anim.el("text", { x: x0 + PANEL_W + 2, y: uniform - 6, fill: "#fdf6e3", "font-size": 13, "text-anchor": "end" }, svg, "uniform 1/E");
+            }
+        });
+        const draw = (i) => {
+            const c = data.steps[i].checkpoint;
+            counter.textContent = `training step ${data.steps_trained[c]}`;
+            data.names.forEach((_, s) => {
+                bars[s].forEach((bar, e) => {
+                    bar.style.transform = `scaleY(${Math.min(1, data.load[c][s][e] / data.ymax)})`;
+                });
+            });
+        };
+        return new Anim.Player(host, data.steps, draw);
+    }
+    Anim.views["moeload"] = mountMoeLoad;
+})(Anim || (Anim = {}));
 // Mount every animation of the page. Optional attributes of a host: data-frame (one static step),
 // data-height (height of the drawing) and data-viewbox (to crop the drawing). Without data-height,
 // a drawing takes the full width of the slide, and its height follows from its viewBox.

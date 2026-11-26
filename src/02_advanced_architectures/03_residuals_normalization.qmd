@@ -1,0 +1,468 @@
+# 3. Residuals and Normalization {#3-residual}
+<!-- type: content -->
+
+By the chain rule, the gradient with respect to an early layer is a **product** of many Jacobians. In a deep network, this product can vanish or explode.
+
+::: lecture
+For a stack of layers $x_{\ell+1} = f_\ell(x_\ell)$, the gradient of the loss with respect to $x_0$ is the gradient at the output multiplied by all the Jacobians $\partial f_\ell / \partial x_\ell$. If these Jacobians tend to shrink vectors, the product decays exponentially with depth and the early layers stop learning; if they tend to stretch them, it explodes.
+:::
+
+## Vanishing gradients
+<!-- type: example -->
+
+```{python}
+#| eval: true
+class Deep(nn.Module):
+    def __init__(self, depth=50, dim=64, residual=False):
+        super().__init__()
+        self.layers = nn.ModuleList([nn.Linear(dim, dim) for _ in range(depth)])
+        self.residual = residual
+    def forward(self, x):
+        for layer in self.layers:
+            x = x + torch.tanh(layer(x)) if self.residual else torch.tanh(layer(x))
+        return x
+
+for residual in [False, True]:
+    torch.manual_seed(0)
+    x = torch.randn(1, 64, requires_grad=True)
+    Deep(residual=residual)(x).sum().backward()
+    print(f"residual={residual!s:5}: gradient norm at the input = {x.grad.norm():.2e}")
+```
+
+::: lecture
+The network stacks 50 layers $x \mapsto \tanh(Wx + b)$ with the default initialization of PyTorch. Without residual connections, the gradient at the input is many orders of magnitude smaller than with them: the early layers of the first network would receive almost no learning signal.
+:::
+
+## Residual connections
+<!-- type: content -->
+
+**Residual connection** (He et al., 2015): add the input to the output,
+$$x_{\ell+1} = x_\ell + f_\ell(x_\ell), \qquad \frac{\partial x_{\ell+1}}{\partial x_\ell} = I + \frac{\partial f_\ell}{\partial x_\ell}.$$
+The identity term gives the gradient a direct path to every layer.
+
+::: lecture
+Residual connections were introduced for image classification (He et al., 2015) to train networks of more than a hundred layers. Expanding the product of the Jacobians $I + \partial f_\ell / \partial x_\ell$ gives the identity plus terms that each go through a subset of the layers: the gradient reaches every layer through paths of every length, including the direct one.
+:::
+
+## A representation of the residual stream
+<!-- type: content -->
+
+![](figs/residual_stream_blocks.svg){fig-align="center"}
+
+::: lecture
+The same picture as in Part 1: each token carries a vector down the stream, and every attention layer and every MLP reads from it and adds its output back. The next slide describes this stream in more detail.
+:::
+
+## The residual stream
+<!-- type: content -->
+
+Think of the Transformer as a high-dimensional **bus**. Each layer:
+
+1. **reads** from the residual stream,
+2. computes a small update,
+3. **writes** it back by addition.
+
+. . .
+
+Consequences: removing a single middle layer of a trained LLM often costs little, and components can be studied in isolation by what they add to the stream (Part 9).
+
+::: lecture
+This point of view comes from the work on interpretability of Elhage et al. (2021). The residual stream is the sum of the embedding and of the outputs of all the layers so far, and every layer reads it through its normalization and its linear maps. Since layers communicate only by adding vectors to this shared stream, a layer can write information in a subspace that a much later layer reads. The lab measures two consequences on a trained model: the norm of the stream grows with depth, and most middle layers can be removed at a small cost in perplexity.
+:::
+
+::: {.lecture .notebook}
+## Lab: the residual stream {#lab-residual .lab}
+
+### Gradients through depth
+
+Without residual connections, the gradient at the input is a product of Jacobians and vanishes exponentially with depth. With $x_{\ell+1} = x_\ell + f_\ell(x_\ell)$, each Jacobian is $I + \partial f_\ell / \partial x_\ell$: the identity keeps a direct path. We repeat the measurement of the slides for depths from 1 to 64.
+
+```{python}
+def input_grad_norm(depth, residual, dim=64, seed=0):
+    torch.manual_seed(seed)
+    layers = [nn.Linear(dim, dim) for _ in range(depth)]
+    x = torch.randn(1, dim, requires_grad=True)
+    h = x
+    for layer in layers:
+        h = h + torch.tanh(layer(h)) if residual else torch.tanh(layer(h))
+    h.sum().backward()
+    return x.grad.norm().item()
+
+
+depths = [1, 2, 4, 8, 16, 32, 64]
+plt.figure(figsize=(6.5, 3))
+for residual in [False, True]:
+    plt.semilogy(depths, [input_grad_norm(d, residual) for d in depths], "o-", label=f"residual = {residual}")
+plt.xscale("log", base=2); plt.xlabel("depth"); plt.ylabel("gradient norm at the input"); plt.legend()
+plt.title("Without residuals, the gradient vanishes exponentially"); plt.tight_layout(); plt.show()
+```
+
+### The residual stream of a trained model
+
+We run Qwen on a Molière passage and record the hidden state after each layer: this is the residual stream, read and written by every layer. Its norm grows with depth (each layer **adds** to it). The first token behaves very differently: trained LLMs put a **massive activation** on it, which serves as an "attention sink" (Sun et al., 2024; Xiao et al., 2023).
+
+```{python}
+with torch.no_grad():
+    out = model(eval_ids[:, :256], output_hidden_states=True)
+hidden = out.hidden_states                   # embeddings, then the output of each layer
+print(f"{len(hidden)} hidden states of shape {tuple(hidden[0].shape)}")
+
+norms_first = [h[0, 0].norm().item() for h in hidden[:-1]]
+norms_rest = [h[0, 1:].norm(dim=-1).median().item() for h in hidden[:-1]]
+plt.figure(figsize=(6.5, 3))
+plt.semilogy(norms_rest, "o-", label="median over tokens 2 to 256")
+plt.semilogy(norms_first, "s-", label="first token")
+plt.xlabel("layer"); plt.ylabel("norm of the residual stream"); plt.legend()
+plt.title("The residual stream grows with depth"); plt.tight_layout(); plt.show()
+```
+
+From layer 4 to layer 21, the first token's norm is about 100 times that of the other tokens; the last layers bring it back down before the prediction. The last element of `hidden_states` is left out of the plot: Hugging Face applies the final RMSNorm to it.
+
+### Removing one layer
+
+If every layer only adds a small update to the stream, removing one layer should not destroy the model. We delete each layer in turn and measure the perplexity.
+
+```{python}
+@contextmanager
+def without_layers(m, drop):
+    layers = m.model.layers
+    m.model.layers = nn.ModuleList([layer for i, layer in enumerate(layers) if i not in drop])
+    m.config.num_hidden_layers = len(m.model.layers)
+    try:
+        yield
+    finally:
+        m.model.layers = layers
+        m.config.num_hidden_layers = len(layers)
+
+
+t0 = time.time()
+ablation = []
+for i in range(cfg.num_hidden_layers):
+    with without_layers(model, {i}):
+        ablation.append(perplexity(model))
+print(f"24 ablations in {time.time() - t0:.0f}s")
+plt.figure(figsize=(8, 3))
+plt.bar(range(cfg.num_hidden_layers), ablation, color="tab:blue")
+plt.axhline(BASE_PPL, color="k", ls="--", label=f"full model ({BASE_PPL:.1f})")
+plt.yscale("log"); plt.xlabel("removed layer"); plt.ylabel("perplexity"); plt.legend()
+plt.title("Perplexity after removing one layer"); plt.tight_layout(); plt.show()
+print("perplexity per removed layer:", [round(p, 1) for p in ablation])
+```
+
+The first layers are critical: they turn token embeddings into the representation that all other layers expect, and removing layer 0 destroys the model. Most middle layers cost little, a direct consequence of the residual design, and the reason why layer pruning and early exit work. The last layer, which prepares the prediction, matters again.
+:::
+
+## Interview: attention sinks {.interview}
+<!-- type: interview -->
+
+In trained LLMs, many attention heads put most of their weight on the first token, whatever it is, and the residual stream of this token is about 100 times larger than that of the others. Why would a model learn this?
+
+You serve such a model with a KV cache that keeps only the last 4,096 tokens and evicts the oldest ones. What happens?
+
+::: answer
+**Why the model learns a sink.** The softmax forces the attention weights of every head to sum to 1, for every query. A head that specializes in some pattern, say finding the previous occurrence of the current token, has nothing useful to do on most tokens, but it cannot output nothing: it must put its weight somewhere. The solution that training finds is a "no-op" position, whose key is matched strongly by every query and whose value is close to zero, or is a vector that later layers ignore, so that attending to it barely changes the residual stream. The first token is the natural candidate, since it is the only position that every query can see under the causal mask, and it is present in every training sequence. Xiao et al. (2023) called it an **attention sink**. Sun et al. (2024) related it to **massive activations**: a few dimensions of the residual stream of the first token (and of some delimiter tokens) take values several orders of magnitude above the median, almost independently of the input, and act as learned biases of the attention. This is the large norm measured in the lab.
+
+**What eviction does.** A rolling KV cache is fine for a model trained with sliding-window attention, such as Mistral 7B. For a model trained with full attention, evicting the first token removes the sink: the heads that parked their weight on it must now spread it over real tokens, their outputs change completely, and the perplexity explodes as soon as the text exceeds the window. Xiao et al. (2023) showed that keeping the keys and values of only the first four tokens, in addition to the window, is enough to restore the perplexity on streams of millions of tokens (StreamingLLM). The positions are then assigned within the cache rather than in the original text, so that RoPE never sees distances larger than in training. Of course, the model still cannot recall anything that was evicted: StreamingLLM makes generation stable, not the memory longer.
+
+**Fixes in the architecture.** The root cause is that a softmax cannot output zero attention, so the fixes give it a way to do so. One can add a logit $b$ to the denominator, $e^{s_j} / \big(e^{b} + \sum_i e^{s_i}\big)$, which amounts to a virtual key with a zero value; gpt-oss learns one such sink logit per head, which matters with its windows of 128 tokens. Xiao et al. (2023) also proposed to pretrain with a dedicated, learnable sink token at the start of every sequence. Gated attention multiplies the output of each head by a sigmoid gate computed from the current token, so that a head can switch itself off; Qiu et al. (2025) showed that it removes both the sinks and the massive activations, and Qwen3-Next uses it.
+
+**Why it matters elsewhere.** Massive activations are outliers, which ruin a per-tensor quantization of the activations. Methods that compress the KV cache by evicting the tokens that receive little attention must treat the sink apart, since it receives a lot of attention for no informative reason. In interpretability (Part 9), a large attention weight on the first token usually means "this head is idle", not "this token matters": attention weights are not importance scores. A strong candidate also notes that the phenomenon is not specific to language: vision Transformers develop similar high-norm tokens on uninformative background patches, which motivated the addition of extra "register" tokens to the input (Darcet et al., 2024).
+:::
+
+## Initialization: the variance of a layer
+<!-- type: content -->
+
+**Goal**: keep the activations at **unit variance** through all the layers. One neuron computes $y = \sum_{i=1}^n w_i x_i$, with weights $w_i$ and inputs $x_i$ **independent** and of **zero mean**:
+
+- each product: $\mathrm{Var}(w_i x_i) = \mathbb{E}[w_i^2]\, \mathbb{E}[x_i^2] = \mathrm{Var}(w)\, \mathrm{Var}(x)$;
+- independent terms: their variances add up, $\mathrm{Var}(y) = n\, \mathrm{Var}(w)\, \mathrm{Var}(x)$.
+
+. . .
+
+To keep $\mathrm{Var}(y) = \mathrm{Var}(x)$, we need $\mathrm{Var}(w) = 1/n$ (Xavier initialization, for tanh).
+
+::: lecture
+Since $w_i$ and $x_i$ are independent with zero mean, the product $w_i x_i$ has zero mean, and its variance is $\mathbb{E}[w_i^2 x_i^2] = \mathbb{E}[w_i^2]\,\mathbb{E}[x_i^2]$. The $n$ products are independent, so the variance of their sum is the sum of their variances. With $\mathrm{Var}(w) = 1/n$, every layer keeps the variance of its input; with a larger variance, the activations grow exponentially with depth, and with a smaller one they shrink to 0, and so do the gradients. Glorot and Bengio (2010) proposed $\mathrm{Var}(w) = 2/(n_{\text{in}} + n_{\text{out}})$, a compromise between the forward pass, which needs $1/n_{\text{in}}$, and the backward pass, which needs $1/n_{\text{out}}$; it is $1/n$ for square matrices. The tanh is close to the identity around 0, so it does not change the computation much.
+:::
+
+## Initialization: activations and depth {.smaller}
+<!-- type: content -->
+
+- **ReLU** sets half of its inputs to 0: the next layer sees $\mathbb{E}[x^2] = \frac12 \mathrm{Var}(z)$, for a pre-activation $z$. To compensate, **double** it: $\mathrm{Var}(w) = 2/n$.
+- **GPT-2**, more **empirical**: standard deviation $0.02$, and the output layers of the blocks scaled down with the number of blocks $L$.
+
+| Method | Activation | $\mathrm{Var}(w)$ |
+|---|---|---|
+| Xavier | tanh | $1/n$ |
+| He | ReLU | $2/n$ |
+| GPT-2 | any | $0.02^2$, divided by $2L$ in output layers |
+
+::: lecture
+After a ReLU, the inputs of the next layer no longer have zero mean, but the computation of the previous slide only needs the second moment $\mathbb{E}[x^2]$, since the weights still have zero mean. For a pre-activation $z$ symmetric around 0, ReLU keeps the positive half and sets the other half to 0, so $\mathbb{E}[\mathrm{ReLU}(z)^2] = \frac12 \mathrm{Var}(z)$: each layer would halve the variance. He et al. (2015) doubled the variance of the weights to compensate. GPT-2 does not follow a formula: it uses a fixed standard deviation of 0.02, close to $1/\sqrt{d}$ for its width ($1/\sqrt{768} \approx 0.036$). $L$ is the number of blocks: each block adds two outputs to the residual stream, one from attention and one from the MLP, so the stream receives $2L$ contributions, and its variance would grow like $2L$. Dividing the variance of the output projections by $2L$ (their standard deviation by $\sqrt{2L}$) keeps the variance of the stream bounded at initialization; the lab checks it.
+:::
+
+## The effect of initialization
+<!-- type: example -->
+
+```{python}
+#| eval: true
+def track_variance(init, act, depth=20, dim=512):
+    x, out = torch.randn(256, dim), []
+    for _ in range(depth):
+        layer = nn.Linear(dim, dim, bias=False); init(layer.weight)
+        with torch.no_grad():
+            x = act(layer(x))
+        out.append(x.var().item())
+    return out
+
+plt.figure(figsize=(7, 3))
+plt.semilogy(track_variance(nn.init.xavier_normal_, torch.tanh), "o-", ms=3, label="Xavier + tanh")
+plt.semilogy(track_variance(nn.init.kaiming_normal_, F.relu), "s-", ms=3, label="He + ReLU")
+plt.semilogy(track_variance(lambda w: nn.init.normal_(w, std=1.0), F.relu), "^-", ms=3, label="unit variance + ReLU")
+plt.xlabel("layer"); plt.ylabel("activation variance"); plt.legend(); plt.tight_layout(); plt.show()
+```
+
+::: lecture
+Each curve follows a batch of 256 random inputs through 20 layers of width 512. He initialization with ReLU keeps the variance of order 1 through all the layers. Xavier initialization with tanh loses variance slowly, because tanh contracts its inputs. With a standard deviation of 1, the variance is multiplied by about $n/2 = 256$ at each layer, until it overflows the range of float32.
+:::
+
+::: {.lecture .notebook}
+## Lab: initialization {#lab-init .lab}
+
+### Matching the initialization to the activation
+
+For $y = \sum_{i=1}^n w_i x_i$ with independent zero-mean terms, $\mathrm{Var}(y) = n\,\mathrm{Var}(w)\,\mathrm{Var}(x)$. To keep the variance constant through layers, $\mathrm{Var}(w) = 1/n$ (Xavier, for tanh) or $2/n$ (He, for ReLU, which zeroes half of its inputs). We add to the plot of the slides a fourth curve, Xavier with ReLU, using the function `track_variance` defined there.
+
+```{python}
+torch.manual_seed(0)
+plt.figure(figsize=(6.5, 3))
+for label, init, act in [("Xavier + tanh", nn.init.xavier_normal_, torch.tanh),
+                         ("He + ReLU", nn.init.kaiming_normal_, F.relu),
+                         ("Xavier + ReLU", nn.init.xavier_normal_, F.relu),
+                         ("unit variance + ReLU", lambda w: nn.init.normal_(w, std=1.0), F.relu)]:
+    plt.semilogy(track_variance(init, act), "o-", ms=3, label=label)
+plt.xlabel("layer"); plt.ylabel("activation variance"); plt.legend(fontsize=8)
+plt.title("Matching the initialization to the activation"); plt.tight_layout(); plt.show()
+```
+
+With Xavier and ReLU, the variance is halved at each layer: this is the factor 2 that He initialization corrects.
+
+### Scaled initialization of the residual blocks
+
+**Residual networks need one more fix.** Each block adds an update to the stream, so the variance of the stream grows linearly with the number of blocks. GPT-2 scales the initialization of the output projection of each block by $1/\sqrt{2L}$ ($2L$ residual additions for $L$ blocks), so that the total added variance stays constant. We simulate pre-norm blocks with random weights:
+
+```{python}
+def stream_std(L, out_std, dim=256, n=512):
+    torch.manual_seed(0)
+    x = torch.randn(n, dim)
+    for _ in range(2 * L):                              # attention and MLP: two additions per block
+        w_in = torch.randn(dim, 4 * dim) / math.sqrt(dim)
+        w_out = torch.randn(4 * dim, dim) * out_std
+        x = x + F.gelu(F.layer_norm(x, (dim,)) @ w_in) @ w_out
+    return x.std().item()
+
+
+Ls = [1, 4, 12, 24, 48, 96]
+plt.figure(figsize=(6.5, 3))
+plt.plot(Ls, [stream_std(L, 0.02) for L in Ls], "o-", label="std 0.02")
+plt.plot(Ls, [stream_std(L, 0.02 / math.sqrt(2 * L)) for L in Ls], "s-", label="std 0.02 / sqrt(2L)")
+plt.xlabel("number of blocks L"); plt.ylabel("std of the residual stream"); plt.legend()
+plt.title("Scaled initialization keeps the stream stable"); plt.tight_layout(); plt.show()
+```
+:::
+
+## LayerNorm and RMSNorm
+<!-- type: content -->
+
+**LayerNorm** normalizes each token vector over its features:
+$$\mathrm{LN}(x) = \gamma \odot \frac{x - \mu}{\sqrt{\sigma^2 + \epsilon}} + \beta$$
+
+. . .
+
+**RMSNorm** (2019) drops the centering and the bias, cheaper and just as good: the default since Llama (2023).
+$$\mathrm{RMSNorm}(x) = \gamma \odot \frac{x}{\sqrt{\frac{1}{d}\sum_i x_i^2 + \epsilon}}$$
+
+::: lecture
+LayerNorm (Ba et al., 2016) computes the mean $\mu$ and the variance $\sigma^2$ of the $d$ features of one token, for each token separately, unlike batch normalization, which averages over the batch. The learned vectors $\gamma$ and $\beta$ restore a scale and an offset for each feature. Zhang and Sennrich (2019) observed that the re-centering contributes little and that the re-scaling is what stabilizes training: RMSNorm divides by the root mean square of the features and keeps only $\gamma$. It saves one reduction per token and one parameter vector per normalization, a small gain that costs nothing in quality.
+:::
+
+## Where to normalize
+<!-- type: content -->
+
+- **Post-norm** (2017): $x \leftarrow \mathrm{Norm}(x + f(x))$. The residual path goes through the normalization.
+- **Pre-norm** (GPT-2 onward): $x \leftarrow x + f(\mathrm{Norm}(x))$. The residual path is a pure identity: the modern default.
+
+. . .
+
+**QK-norm** (OLMo 2, Gemma 3, Qwen3): also normalize the queries and keys inside attention. It bounds the attention logits and prevents loss spikes in large runs.
+
+::: lecture
+Xiong et al. (2020) analysed the two placements at initialization. With post-norm, the gradients of the parameters close to the output are large, and a warmup of the learning rate is needed to avoid divergence; with pre-norm, the gradients are well behaved and the warmup can be shortened. Since the stream itself is never normalized in a pre-norm model, one more normalization is applied after the last block, before the output layer. QK-norm applies a normalization to each query and each key before their dot product; it was used at scale for vision Transformers of 22B parameters (Dehghani et al., 2023). Without it, the attention logits can grow during training until the softmax saturates, which shows as spikes in the loss.
+:::
+
+## Quiz: normalization
+<!-- type: quiz -->
+<!-- answer: C -->
+<!-- explanation: With pre-norm, x <- x + f(Norm(x)), the residual path from input to output is a pure identity, so gradients reach early layers undisturbed. RMSNorm is cheaper than LayerNorm but this is unrelated to the placement of the normalization. -->
+
+**Question**: Why is pre-norm easier to train than post-norm in deep Transformers?
+
+A) It uses fewer parameters.
+
+B) It removes the need for residual connections.
+
+C) The residual path stays a pure identity, so gradients flow directly.
+
+D) It normalizes across the batch instead of the features.
+
+::: answer
+**C**. With pre-norm, $x \leftarrow x + f(\mathrm{Norm}(x))$, the residual path from input to output is a pure identity, so gradients reach early layers undisturbed. RMSNorm is cheaper than LayerNorm, but this is unrelated to the placement of the normalization.
+:::
+
+::: {.lecture .notebook}
+## Lab: normalization {#lab-norm .lab}
+
+### LayerNorm and RMSNorm
+
+LayerNorm centers and rescales each token vector: $y = \gamma \odot \frac{x - \mu}{\sqrt{\sigma^2 + \epsilon}} + \beta$. RMSNorm (Zhang and Sennrich, 2019) drops the centering and the bias: $y = \gamma \odot \frac{x}{\sqrt{\mathrm{mean}(x^2) + \epsilon}}$. Fewer operations, same quality. We check our RMSNorm against Qwen's, on real hidden states.
+
+```{python}
+def layer_norm(x, gamma, beta, eps=1e-5):
+    mu, var = x.mean(-1, keepdim=True), x.var(-1, keepdim=True, unbiased=False)
+    return gamma * (x - mu) / torch.sqrt(var + eps) + beta
+
+
+def rms_norm(x, gamma, eps=1e-6):
+    return gamma * x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps)
+
+
+h = hidden[6][0]                                        # residual stream after layer 6
+norm_layer = model.model.layers[6].input_layernorm
+with torch.no_grad():
+    ours, theirs = rms_norm(h, norm_layer.weight, cfg.rms_norm_eps), norm_layer(h)
+    ln = nn.LayerNorm(cfg.hidden_size).to(DEVICE)
+    ln_ours = layer_norm(h, ln.weight, ln.bias)
+print(f"RMSNorm,   ours versus Qwen's:   max difference {(ours - theirs).abs().max():.1e}")
+print(f"LayerNorm, ours versus PyTorch:  max difference {(ln_ours - ln(h)).abs().max():.1e}")
+print(f"token norms before normalization:   {[round(v, 1) for v in h.norm(dim=-1)[1:6].tolist()]}")
+normalized = h * torch.rsqrt(h.pow(2).mean(-1, keepdim=True) + 1e-6)
+print(f"RMS after normalization (gamma = 1): {[round(v, 3) for v in normalized.pow(2).mean(-1).sqrt()[1:6].tolist()]}")
+```
+
+### Pre-norm versus post-norm
+
+- **Post-norm** (2017): $x \leftarrow \mathrm{Norm}(x + f(x))$. The normalization sits on the residual path.
+- **Pre-norm** (GPT-2 onwards): $x \leftarrow x + f(\mathrm{Norm}(x))$. The residual path is a pure identity.
+
+First, at initialization: a stack of 12 blocks, a random input; we compare the output norm and the gradient norm at the input.
+
+```{python}
+class Block(nn.Module):
+    def __init__(self, d, pre_norm, n_heads=4):
+        super().__init__()
+        self.pre_norm = pre_norm
+        self.ln1, self.ln2 = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.attn = nn.MultiheadAttention(d, n_heads, batch_first=True)
+        self.mlp = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))
+
+    def forward(self, x, mask=None):
+        if self.pre_norm:
+            h = self.ln1(x)
+            x = x + self.attn(h, h, h, attn_mask=mask, need_weights=False)[0]
+            return x + self.mlp(self.ln2(x))
+        x = self.ln1(x + self.attn(x, x, x, attn_mask=mask, need_weights=False)[0])
+        return self.ln2(x + self.mlp(x))
+
+
+rows = []
+for pre_norm in [True, False]:
+    torch.manual_seed(0)
+    blocks = nn.Sequential(*[Block(128, pre_norm) for _ in range(12)])
+    x = torch.randn(4, 32, 128, requires_grad=True)
+    y = blocks(x)
+    y.pow(2).mean().backward()
+    rows.append({"variant": "pre-norm" if pre_norm else "post-norm", "input norm per token": x[0, 0].norm().item(),
+                 "output norm per token": y[0, 0].norm().item(), "gradient norm at the input": x.grad.norm().item()})
+print(pd.DataFrame(rows).set_index("variant").round(3).to_string())
+```
+
+Post-norm keeps the output at unit scale (it normalizes last) but shrinks the gradient at each of its 24 normalizations; pre-norm lets the stream grow and keeps a strong gradient through the identity path.
+
+Second, in training: two character-level language models on Molière (8 blocks, width 128), same learning rate $3 \cdot 10^{-3}$, no warmup. Then post-norm again, with a linear warmup of 100 steps, the fix used by the original Transformer.
+
+```{python}
+chars = sorted(set(moliere))
+stoi = {c: i for i, c in enumerate(chars)}
+char_data = torch.tensor([stoi[c] for c in moliere[:600_000]])
+V, T, B = len(chars), 64, 32
+TRAIN_DEVICE = "cuda" if DEVICE == "cuda" else "cpu"   # for such a small model, Apple's GPU is slower than the CPU
+STEPS = 200
+
+
+class CharLM(nn.Module):
+    def __init__(self, pre_norm, n_layers=8, d=128):
+        super().__init__()
+        self.emb, self.pos = nn.Embedding(V, d), nn.Embedding(T, d)
+        self.blocks = nn.ModuleList([Block(d, pre_norm) for _ in range(n_layers)])
+        self.ln, self.head = nn.LayerNorm(d), nn.Linear(d, V)
+
+    def forward(self, x):
+        h = self.emb(x) + self.pos(torch.arange(x.shape[1], device=x.device))
+        mask = torch.triu(torch.full((x.shape[1], x.shape[1]), float("-inf"), device=x.device), 1)
+        for block in self.blocks:
+            h = block(h, mask)
+        return self.head(self.ln(h))
+
+
+def train_char_lm(pre_norm, lr=3e-3, warmup=0, steps=STEPS):
+    torch.manual_seed(0)
+    lm = CharLM(pre_norm).to(TRAIN_DEVICE)
+    opt = torch.optim.AdamW(lm.parameters(), lr)
+    gen = torch.Generator().manual_seed(0)
+    losses = []
+    for step in range(steps):
+        for group in opt.param_groups:
+            group["lr"] = lr * min(1.0, (step + 1) / warmup) if warmup else lr
+        ix = torch.randint(len(char_data) - T - 1, (B,), generator=gen)
+        x = torch.stack([char_data[i:i + T] for i in ix]).to(TRAIN_DEVICE)
+        y = torch.stack([char_data[i + 1:i + T + 1] for i in ix]).to(TRAIN_DEVICE)
+        loss = F.cross_entropy(lm(x).reshape(-1, V), y.reshape(-1))
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        losses.append(loss.item())
+    return losses
+
+
+t0 = time.time()
+curves = {"pre-norm": train_char_lm(True), "post-norm": train_char_lm(False),
+          "post-norm + warmup": train_char_lm(False, warmup=100)}
+print(f"3 training runs in {time.time() - t0:.0f}s on {TRAIN_DEVICE}")
+plt.figure(figsize=(6.5, 3))
+for name, losses in curves.items():
+    plt.plot(pd.Series(losses).rolling(20).mean(), label=f"{name}: final loss {np.mean(losses[-20:]):.2f}")
+plt.xlabel("step"); plt.ylabel("training loss"); plt.legend(); plt.title("Learning rate 3e-3")
+plt.tight_layout(); plt.show()
+```
+
+At this learning rate, post-norm without warmup gets stuck near the loss of a unigram model (about 3.2 nats), while pre-norm trains at once. Warmup rescues post-norm. Pre-norm is the default since GPT-2 because it removes this fragility; recent models add more normalizations (QK-norm in Qwen3 and OLMo 2, sandwich norms in Gemma) for the same reason.
+:::
+
+## Interview: why not BatchNorm? {.interview}
+<!-- type: interview -->
+
+Convolutional networks for vision normalize with BatchNorm, yet every Transformer language model uses LayerNorm or RMSNorm. Why?
+
+Would a causal language model trained with BatchNorm still be a valid autoregressive model?
+
+::: answer
+**What each normalization averages over.** BatchNorm normalizes each feature with a mean and a variance computed over the batch, and for sequences over all the positions of all the sequences of the batch. LayerNorm and RMSNorm normalize each token vector with the statistics of its own $d$ features. The output of LayerNorm for a token therefore depends on this token only, whatever the batch, and it is the same function at training and at inference time. Every problem of BatchNorm in language models comes from the dependence on the other elements of the batch.
+
+**The causality leak.** A causal language model is trained on all the positions of a sequence at once, and its correctness relies on the fact that the representation of position $t$ only depends on the tokens $x_1, \dots, x_t$. With BatchNorm, the mean and the variance used at position $t$ are computed over a set that contains the future tokens $x_{t+1}, \dots, x_T$ of the same sequence. The leak is small for a large batch, but it is a channel from the future to the present that training can exploit to lower its loss, with information that does not exist at generation time. So, strictly speaking, no: the model is no longer a product of conditional distributions $\prod_t P(x_t \mid x_{<t})$, and the same token prefix does not get the same representation in two different batches, which also breaks the logic of the KV cache.
+
+**The mismatch between training and inference.** At inference, BatchNorm replaces the batch statistics by running averages collected during training. Generation processes one new token per sequence at each step, often with a batch of one, on prompts whose distribution may differ from the training mix, so the network that generates is not the network that was trained. Padding makes things worse, since padded positions must be excluded from the statistics. LayerNorm has none of these problems.
+
+**Noisy statistics and parallelism.** In language, the batch statistics of a Transformer fluctuate much more than in vision: Shen et al. (2020) measured these fluctuations, showed that they degrade the training of Transformers with BatchNorm, and proposed a variant (PowerNorm) to fix them. Large models are moreover trained with micro-batches of one or a few sequences per GPU, so that meaningful statistics would require a synchronization across devices at every normalization, a communication cost that a per-token normalization avoids.
+
+**What a strong candidate adds.** RMSNorm keeps only the rescaling of LayerNorm, which is what stabilizes training (Zhang and Sennrich, 2019): the output of the normalization does not depend on the scale of its input, so a sub-layer cannot blow up the inputs of the next one. Normalization is not strictly necessary, however: Zhu et al. (2025) replace every normalization layer of a Transformer by an elementwise $\mathrm{DyT}(x) = \gamma \odot \tanh(\alpha x) + \beta$, with a learned scalar $\alpha$, and match the quality of the normalized models. Finally, the normalization is cheap in FLOPs but not in time: it reads and writes the whole activation tensor for very little arithmetic, which is why efficient implementations fuse it with the neighbouring matrix product.
+:::

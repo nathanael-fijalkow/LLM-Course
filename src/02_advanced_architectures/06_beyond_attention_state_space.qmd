@@ -1,0 +1,190 @@
+# 6. Beyond Attention: State Space Models {#6-ssm requires="1"}
+<!-- type: content -->
+
+With a context of $C$ tokens, attention costs $O(C)$ per token and a KV cache that grows with $C$.
+
+**Recurrent** models keep a **fixed-size state**: $O(1)$ per token.
+
+::: lecture
+During generation with a KV cache, each new token attends to all the previous ones, so that the time per token and the memory both grow linearly with the context. A recurrent network compresses the past into a state of fixed size, updated once per token: generating a token costs the same at position 10 and at position 100,000. The classical difficulty of recurrent networks such as LSTMs is training: a recurrence is computed one step after the other, while attention processes all the positions of a sequence in parallel.
+:::
+
+## Recurrent models: the interface
+<!-- type: content -->
+
+- The input is a sequence of tokens $x_0, x_1, x_2, \dots$, with $x_t \in \mathbb{R}^d$.
+- After reading $x_t$, the model computes a **hidden state** $h_t \in \mathbb{R}^N$ from $h_{t-1}$ and $x_t$: the **memory of the past**.
+- At each step $t$, it outputs $y_t \in \mathbb{R}^d$, computed from $h_t$ and $x_t$.
+
+The rules for computing $h_t$ and $y_t$ may change with the step $t$.
+
+## Linear state space models: S4
+<!-- type: content -->
+
+$$h_t = A\, h_{t-1} + B\, x_t, \qquad y_t = C\, h_t + D\, x_t$$
+
+- $A$ ($N \times N$): how much of the old state to **keep**;
+- $B$ ($N \times d$): how the new input is **written** into the state;
+- $C$ ($d \times N$): how the state is **read** (not the context length);
+- $D$ ($d \times d$): a skip connection.
+
+The four matrices are learned, then **fixed**: the same for every token.
+
+::: lecture
+The recurrence is linear: there is no non-linearity between $h_{t-1}$ and $h_t$, and the non-linearities are placed between layers instead. Linearity is what makes training fast. Unrolled, the recurrence gives $h_t = \sum_{s \le t} A^{t-s} B\, x_s$: the output is a convolution of the input with the kernel $C A^k B$, which can be computed for all $t$ at once, for instance with a fast Fourier transform. The S4 model (Gu et al., 2021) uses such time-invariant matrices, with a carefully chosen structure for $A$, and this is what makes its training fast. Mamba, below, gives up the convolution to make the matrices depend on the input.
+:::
+
+## S4 as a circuit
+<!-- type: content -->
+
+![](figs/ssm_circuit.svg){fig-align="center"}
+
+- **delay**: stores $h_t$ until the next token, where it is used as $h_{t-1}$; this loop is the recurrence.
+- **skip**: $D x_t$ goes straight from the input to the output, bypassing the state.
+
+::: lecture
+The figure shows one step of the recurrence of S4, with matrices that are the same at every step. The input $x_t$ is written into the state through $B$ and added to $A h_{t-1}$, the part of the previous state that is kept; the delay box stands for the fact that $h_{t-1}$ was computed at the previous position. The new state $h_t$ is read through $C$, and the skip connection $D x_t$ is added to give the output $y_t$. Since the state has a fixed size $N$, the cost of a step does not depend on $t$. In practice $A$ is diagonal, so that keeping the state costs $O(N)$, and each coordinate of the state decays or persists independently of the others.
+:::
+
+## The limit of a fixed-size state
+<!-- type: content -->
+
+Pure SSMs struggle with **exact recall** (copying a phone number seen 10k tokens ago): a fixed-size state cannot store everything.
+
+. . .
+
+Since in S4 all matrices are fixed (independent of $t$), every token is written into the state in the same way: the model cannot **choose** what to keep and what to forget.
+
+::: lecture
+Jelassi et al. (2024) showed that Transformers learn to copy long strings much more easily than state space models of the same size: attention can look back at any token, while an SSM must have decided, when the token was read, to keep it in its state. When $A$, $B$ and $C$ do not depend on the input, the model cannot even make that decision: it cannot ignore a filler token, nor reset its state at the start of a new document.
+:::
+
+## Mamba: a selective SSM {.smaller}
+<!-- type: content -->
+
+**Mamba** (Gu and Dao, 2023) computes $B_t$, $C_t$ and a **step size** $\Delta_t > 0$ from the current token, with learned linear maps:
+$$B_t = W_B\, x_t, \qquad C_t = W_C\, x_t, \qquad \Delta_t = \mathrm{softplus}(W_\Delta\, x_t)$$
+$$h_t = e^{\Delta_t A}\, h_{t-1} + \Delta_t B_t\, x_t, \qquad y_t = C_t\, h_t$$
+
+- $A$ is learned and **fixed**, diagonal and negative: the decay $e^{\Delta_t A}$, between 0 and 1, depends on $t$ only through $\Delta_t$.
+- Large $\Delta_t$: forget the past and **write** $x_t$.
+- Small $\Delta_t$: **ignore** $x_t$ and keep the state.
+
+::: lecture
+The equations come from a continuous-time system $h'(s) = A h(s) + B x(s)$, discretized with a step $\Delta$: the factor $e^{\Delta A}$ is the exact decay over a step, and $\Delta B$ is the simplified input term used in the implementation. In S4, $\Delta$, $B$ and $C$ are parameters; in Mamba they are computed from the token by the linear maps of the slide (the one for $\Delta_t$ has a bias and a low rank), while $A$ stays a learned parameter, the same for every token. The step size acts like the gates of an LSTM: the paper shows that with a state of size 1, the recurrence reduces to $h_t = (1 - g_t) h_{t-1} + g_t x_t$ with a gate $g_t$ computed from $x_t$. The recurrence runs independently on each of the channels of $x_t$, each with a state of size $N = 16$, and $B_t$, $C_t$ are shared by the channels. Once the matrices depend on the input, the convolution form of S4 is lost: Mamba trains with a parallel scan, written as a single GPU kernel that keeps the states in fast on-chip memory and never writes them to the GPU's main memory.
+:::
+
+## The Mamba block {.smaller}
+<!-- type: content -->
+
+![](figs/mamba_block.svg){fig-align="center"}
+
+- **Conv1d**: each feature becomes a learned weighted sum of the same feature over the **last 4 tokens** (causal, kernel of size 4): cheap short-range context.
+- **SSM**: the **selective** SSM of the previous slide, whose $B_t, C_t, \Delta_t$ depend on the token: it selects what to store, over long distances.
+- One block replaces **both** attention and the MLP.
+
+::: lecture
+The upper branch mixes the tokens. The convolution is depthwise: each of the $2d$ features is combined only with the same feature of the 3 previous tokens, with 4 learned weights per feature, so that the SSM receives inputs that already carry some local context, such as the previous word; the kernel size 4 is the default of the implementation. The selective SSM then carries information over long distances. The blocks are stacked with residual connections and RMSNorm. The lower branch is a gate, as in SwiGLU. Both are expanded to $2d$, and the last linear map brings the result back to $d$. Since there is no separate MLP, a stack of Mamba blocks is homogeneous. Gu and Dao (2023) report that Mamba-3B matches Transformers twice its size in pretraining and downstream evaluations, with about five times the generation throughput of a Transformer of similar size, since there is no KV cache to read.
+:::
+
+## Hybrid architectures
+<!-- type: content -->
+
+**Mix** a few attention layers (exact recall) with many linear-time layers (cheap long context):
+
+- **Jamba** (AI21, 2024): Mamba, attention, and MoE.
+- **Nemotron-H** (NVIDIA, 2025): mostly Mamba-2 layers.
+- **Qwen3-Next** (2025): Gated DeltaNet and attention, 3 to 1.
+
+. . .
+
+SSMs and linear attention belong to the same family.
+
+::: lecture
+The proportion of the two kinds of layers is the main design choice: a few attention layers are enough to recover exact recall, while the linear-time layers carry most of the computation and keep the memory small for long contexts. The two belong to the same family because removing the softmax from attention (Katharopoulos et al., 2020) gives $y_t = \sum_{s \le t} (q_t \cdot k_s)\, v_s = \bigl(\sum_{s \le t} v_s k_s^\top\bigr) q_t$, and the matrix $h_t = \sum_{s \le t} v_s k_s^\top$ is a state updated by an outer product at each step. Adding a decay $A_t$ gives gated linear attention, and Mamba-2 (Dao and Gu, 2024) made the connection with state space models precise.
+:::
+
+::: {.lecture .notebook}
+## Lab: state space models and linear attention {#lab-ssm .lab}
+
+### A selective SSM, recurrent and parallel
+
+A linear recurrence $h_t = a_t \odot h_{t-1} + b_t$, $y_t = \langle c_t, h_t \rangle$, where $a_t, b_t, c_t$ depend on the input $x_t$ (Mamba's **selectivity**). Generation costs $O(1)$ per token, with a fixed-size state.
+
+```{python}
+class SelectiveSSM(nn.Module):
+    def __init__(self, d_in, d_state):
+        super().__init__()
+        self.A, self.B, self.C = (nn.Linear(d_in, d_state) for _ in range(3))
+
+    def coefficients(self, x):
+        return torch.sigmoid(self.A(x)) * 0.05 + 0.95, self.B(x), self.C(x)    # a_t in (0.95, 1): long memory
+
+    def forward_recurrent(self, x):                        # x: (batch, T, d_in)
+        a, b, c = self.coefficients(x)
+        h, ys = torch.zeros_like(b[:, 0]), []
+        for t in range(x.shape[1]):
+            h = a[:, t] * h + b[:, t]
+            ys.append((c[:, t] * h).sum(-1))
+        return torch.stack(ys, 1)
+
+    def forward_parallel(self, x):
+        # h_t = sum_s (prod_{r=s+1..t} a_r) b_s = P_t * cumsum(b_s / P_s), with P_t = prod_{r<=t} a_r
+        a, b, c = self.coefficients(x)
+        P = torch.exp(torch.cumsum(torch.log(a), dim=1))
+        h = P * torch.cumsum(b / P, dim=1)
+        return (c * h).sum(-1)
+
+
+torch.manual_seed(0)
+ssm = SelectiveSSM(16, 32)
+x = torch.randn(4, 1024, 16)
+with torch.no_grad():
+    t0 = time.perf_counter(); y_rec = ssm.forward_recurrent(x); t_rec = time.perf_counter() - t0
+    t0 = time.perf_counter(); y_par = ssm.forward_parallel(x); t_par = time.perf_counter() - t0
+print(f"recurrent loop: {1000 * t_rec:.0f} ms, parallel form: {1000 * t_par:.1f} ms, "
+      f"relative difference {((y_rec - y_par).norm() / y_rec.norm()).item():.1e}")
+```
+
+At training time, the whole sequence is known, so the recurrence can be computed in parallel. Our closed form divides by products $P_t$ that shrink exponentially, so it is only stable for short sequences; Mamba uses a chunked **associative scan** inside a GPU kernel, which computes the same thing stably.
+
+### Linear attention is a recurrence
+
+Remove the softmax from attention, $y_t = \sum_{s \le t} (q_t \cdot k_s)\, v_s$, and the sum can be carried in a matrix state: $S_t = S_{t-1} + v_t k_t^\top$, $y_t = S_t q_t$. The state has a fixed size $d \times d$, whatever the context length. Gated DeltaNet (Qwen3-Next) and Mamba-2 refine this update with gates.
+
+```{python}
+torch.manual_seed(0)
+T, d = 256, 32
+q, k, v = torch.randn(T, d), torch.randn(T, d) / math.sqrt(d), torch.randn(T, d)
+
+parallel = ((q @ k.T) * torch.tril(torch.ones(T, T))) @ v   # attention without softmax: O(T^2)
+S, recurrent = torch.zeros(d, d), []
+for t in range(T):                                     # recurrence: O(1) per token
+    S = S + torch.outer(v[t], k[t])
+    recurrent.append(S @ q[t])
+recurrent = torch.stack(recurrent)
+print(f"parallel versus recurrent: max difference {(parallel - recurrent).abs().max():.1e}")
+print(f"state size: {S.numel()} numbers, constant; a KV cache would hold {2 * T * d} numbers and grow with T")
+```
+:::
+
+## Interview: the memory of a fixed-size state {.interview}
+<!-- type: interview -->
+
+A linear-attention or Mamba model matches the perplexity of a Transformer of the same size, but fails when asked to repeat a phone number that appeared 10,000 tokens earlier. Explain this with a capacity argument.
+
+Why do hybrid models with only a few attention layers fix it?
+
+::: answer
+**Linear attention as an associative memory.** Without the softmax, the state of one head is the matrix $S_t = \sum_{s \le t} v_s k_s^\top \in \mathbb{R}^{d \times d}$, and reading it with a query gives $S_t q = \sum_s (k_s^\top q)\, v_s$. If the stored keys are orthonormal and $q = k_j$, the read returns exactly $v_j$. But $\mathbb{R}^d$ contains at most $d$ orthogonal directions: beyond $d$ stored pairs, the read becomes $v_j + \sum_{s \neq j} (k_s^\top k_j)\, v_s$, and the crosstalk terms add up. With random unit keys, each of them has a size of order $1/\sqrt{d}$, so the noise grows like $\sqrt{n/d}$ for $n$ stored pairs, and retrieval breaks down once $n$ is of the order of $d$. For a head of dimension 128, the state holds about a hundred associations reliably, far fewer than the 10,000 tokens to remember.
+
+**The information argument.** More generally, a state of fixed size holds a fixed number of bits, while copying an arbitrary string of $n$ tokens requires remembering about $n \log_2 |V|$ bits: no recurrent model with a fixed state can copy arbitrarily long strings. Jelassi et al. (2024) proved this and showed experimentally that Transformers learn to copy long strings much more easily than state space models of the same size. To fix orders of magnitude: a Mamba layer of a model of width 4,096 keeps a state of $2 \times 4{,}096 \times 16 = 131{,}072$ numbers (with the expansion factor of 2 and the state dimension of 16 per channel of the original Mamba), which is exactly the size of the KV cache of 64 tokens for one layer of Llama 3 8B ($2 \times 8 \times 128 = 2{,}048$ numbers per token). Worse, the model must decide what to keep at the moment it reads the phone number, without knowing what will be asked later.
+
+**Why the perplexity hides it.** Most next-token predictions depend on the recent context and on the gist of the text, which a compressed state captures well; the tokens that require exact recall of a distant detail are rare, and contribute little to the average loss. Arora et al. (2023, *Zoology*) found that most of the perplexity gap between attention and efficient recurrent architectures is explained by such associative-recall tokens. A strong candidate concludes that perplexity alone cannot validate an efficient architecture: recall-intensive tasks (retrieval, in-context lookup, copying) must be tested separately.
+
+**Better updates.** The additive update piles every new pair on top of the old ones. The **delta rule** first reads what the memory currently returns for the key $k_t$, and only writes the correction:
+$$S_t = S_{t-1} + \beta_t\, \big(v_t - S_{t-1} k_t\big)\, k_t^\top,$$
+which is one step of gradient descent on the regression loss $\frac{1}{2}\|S k_t - v_t\|^2$: a new value for an existing key overwrites the old one instead of being added to it (Schlag et al., 2021, *Linear Transformers Are Secretly Fast Weight Programmers*; Yang et al., 2024, for a parallel training algorithm). Gated DeltaNet adds a decay $\alpha_t$ that forgets old associations, as the selective $A_t$ of Mamba does; Qwen3-Next uses it. These updates use the capacity of the state much better, but they cannot exceed it.
+
+**Hybrids.** A single attention layer with a full KV cache can look up any past token exactly, so a few of them are enough to restore recall, while the recurrent layers carry most of the computation at a constant memory per token. Jamba interleaves one attention layer for seven Mamba layers, Qwen3-Next one for three Gated DeltaNet layers. The KV cache of a hybrid is a fraction of that of a Transformer, which allows longer contexts and larger batches, and recall-intensive evaluations are where the ratio of the two kinds of layers is decided.
+:::

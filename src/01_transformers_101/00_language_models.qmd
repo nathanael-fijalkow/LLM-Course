@@ -1,0 +1,101 @@
+# 0. Language models {#0-language-models}
+<!-- type: content -->
+
+> A **language model** takes a text and predicts the next word.
+
+<br>
+The idea goes back to Shannon (1948, 1951), who used next-letter prediction to measure the entropy of English.
+
+<br>
+Intrinsically, language modeling is a **stochastic** task: the model outputs a probability distribution.
+
+::: lecture
+Formally, a language model gives, for every prefix $x_1, \ldots, x_t$, a probability distribution $P(x_{t+1} \mid x_1, \ldots, x_t)$ over the next token. By the chain rule, these conditional distributions define a distribution over whole texts:
+$$P(x_1, \ldots, x_n) = \prod_{t=1}^{n} P(x_t \mid x_1, \ldots, x_{t-1}).$$
+A model of the next token is therefore a model of language, and generating a text amounts to drawing one token at a time.
+
+The model is trained on the next token prediction task: give a high probability to the token that comes next in the training data. The loss is the **cross-entropy**, the average of $-\log P(x_{t+1} \mid x_1, \ldots, x_t)$ over the positions of the training texts. A model that spreads its probability uniformly over a vocabulary of $V$ tokens has a loss of $\log V$.
+:::
+
+## Example: a probability distribution
+<!-- type: example -->
+
+GPT-2 (OpenAI, 2019), on a short prompt:
+
+```{python}
+#| eval: true
+#| class-source: hide-on-slides
+#| code-fold: true
+from transformers import GPT2LMHeadModel, GPT2TokenizerFast
+from transformers.utils import logging as hf_logging
+hf_logging.set_verbosity_error()
+hf_logging.disable_progress_bar()
+
+tok = GPT2TokenizerFast.from_pretrained("gpt2")             # used by the sampling slides (Section 6)
+lm = GPT2LMHeadModel.from_pretrained("gpt2").eval()
+```
+
+![](figs/next_token_distribution.svg){width="95%" fig-align="center"}
+
+*Paris* only gets 3%: GPT-2 is a small model. Generating text means **sampling** from this distribution, again and again (Section 6).
+
+::: {.lecture .notebook}
+The figure comes from the following computation: the model returns one vector of scores (logits) per position, and the softmax of the last one is the distribution of the next token.
+
+```{python}
+prompt = "The capital of France is"
+with torch.no_grad():
+    next_logits = lm(tok(prompt, return_tensors="pt").input_ids).logits[0, -1]
+probs = torch.softmax(next_logits, dim=-1)
+for p, i in zip(*probs.topk(10)):
+    print(f"{tok.decode([i])!r:14} {p:.3f}")
+```
+:::
+
+## Perplexity
+<!-- type: content -->
+
+:::: {.columns}
+::: {.column width="52%"}
+**Log-likelihood** of a text:
+$$\mathrm{LL} = \sum_{t=1}^{N} \log P(x_t \mid x_{<t})$$
+
+**Perplexity**:
+$$\mathrm{PPL} = \exp\Big(-\frac{\mathrm{LL}}{N}\Big)$$
+:::
+::: {.column width="48%"}
+![](figs/perplexity_example.svg){width="100%" fig-align="center"}
+:::
+::::
+
+A model that is **uniform** over $V$ tokens has perplexity $V$.
+
+::: lecture
+The perplexity is the exponential of the average negative log-likelihood per token. The average of $-\log P(x_t \mid x_{<t})$ over the tokens is the cross-entropy loss used for training, so the perplexity is the exponential of the loss. Equivalently, it is the inverse of the geometric mean of the probabilities given to the tokens of the text: a single very unlikely token weighs heavily. A model that gives probability $1/V$ to each of $V$ tokens has perplexity exactly $V$, which is why the perplexity can be understood as an **effective number of choices**.
+
+The figure scores the sentence of the previous slide with GPT-2. The first token is given, and each bar is the loss on one of the following tokens. The model is surprised by *capital* (probability 0.00012) and by *France*, much less by *of* and by the final period. The average loss is 3.80 nats, and the perplexity is $e^{3.80} \approx 45$: on this sentence, GPT-2 is as uncertain as a uniform choice among 45 tokens.
+:::
+
+## Interview: comparing perplexities {.interview}
+<!-- type: interview -->
+
+Model A has a validation perplexity of 12, model B of 20. Is A the better language model?
+
+What would you measure to compare them fairly?
+
+::: answer
+**The tokenizers.** Perplexity is measured *per token*, and the two models may not use the same tokens. A model with a larger vocabulary cuts the same text into fewer and longer tokens; each of them carries more information, so its loss per token is higher even if it predicts the text equally well. A character-level model has a vocabulary of about 90 symbols and a small perplexity, while GPT-2 has a perplexity of about 20 on English web text, and this tells us nothing about which one is better. Without knowing the tokenizers, the answer to the question is therefore "we cannot say".
+
+**The fair comparison.** The quantity that does not depend on the tokenizer is the log-likelihood of the whole text. Dividing it by a unit that does not depend on the tokenizer either, such as bytes or characters, gives the **bits per byte** (or bits per character):
+$$\mathrm{BPB} = \frac{-\sum_t \log_2 P(x_t \mid x_{<t})}{\text{number of bytes of the text}} = \frac{\mathcal{L}_{\text{token}}}{\ln 2} \cdot \frac{N_{\text{tokens}}}{N_{\text{bytes}}},$$
+where $\mathcal{L}_{\text{token}}$ is the loss per token in nats. A loss of 3 nats per token (perplexity 20) with about 4 characters per token gives $3 / (4 \ln 2) \approx 1.1$ bits per character, whereas a character-level model with a perplexity of 4 is at $\log_2 4 = 2$ bits per character: the model with the higher perplexity is by far the better one.
+
+**Other conditions to check.** Even with the same tokenizer, two perplexities are comparable only if they are measured:
+
+- on the same text, which must not appear in either training set (contamination lowers the perplexity for the wrong reason);
+- with the same context: the loss of a token depends on how much text precedes it, so cutting the validation set into independent chunks of 512 tokens gives a worse perplexity than a sliding window with a long context, for the same model;
+
+Perplexity measures how well a model predicts a given distribution of text, not how useful the model is. Post-training (Part 5) usually *increases* the perplexity on web text, since the model moves away from that distribution towards helpful answers, while making the model much better at its tasks. Perplexity is the right metric during pretraining and to compare pretrained models on the same data; downstream evaluations are needed beyond that.
+
+What is the lowest possible perplexity? The exponential of the entropy rate of the text itself: language is not deterministic, so no model reaches a perplexity of 1. With human subjects guessing the next letter, Shannon (1951) estimated the entropy of English between 0.6 and 1.3 bits per character. In scaling laws (Part 4), this is the irreducible term of the loss.
+:::

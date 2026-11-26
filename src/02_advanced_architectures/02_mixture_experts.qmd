@@ -1,0 +1,615 @@
+# 2. Mixture of Experts {#2-moe requires="2.1"}
+<!-- type: content -->
+
+The goal: **bigger MLP layers**, at the **same cost per token**.
+
+- In a Transformer block, the **MLP** holds about **two thirds of the parameters** ($8d^2$ against $4d^2$ for attention), and much of the knowledge of the model.
+- More parameters make a better model, but in a **dense** model every token goes through every parameter: the compute grows with the size.
+
+. . .
+
+The idea: replace the MLP by **many MLPs**, the **experts**, and use only **a few of them** for each token.
+
+::: lecture
+In a block of a dense Transformer, the attention layer has four $d \times d$ matrices, and the MLP two matrices of size $d \times 4d$ (or three of size $d \times \frac{8}{3}d$ with SwiGLU, Section 4): $8d^2$ parameters against $4d^2$, so that the MLP holds about two thirds of the parameters of the model, and does about two thirds of the computation per token. The MLP layers are also where much of the knowledge of the model is stored: they behave like key-value memories (Geva et al., 2021), and editing a few of their weights can change a fact the model knows (Meng et al., 2022). Scaling laws (Part 4) say that more parameters give a better model, but in a dense model the cost of every token grows with the number of parameters. The idea of conditional computation is to keep a large number of parameters, so that the model can store more knowledge, while each token only uses a small part of them. The MLP is the natural place for it: it acts on each token separately, so different tokens can go through different MLPs. Mixtures of experts are an old idea (Jacobs et al., 1991).
+:::
+
+## Routing, token by token
+<!-- type: content -->
+
+The MLP acts on **each token separately**: an MoE layer works at the **token level**.
+
+- We have $E$ **experts** (MLPs).
+- For each token $x$, a **router** $r$ gives a score to each expert, and chooses a subset $K(x)$ of $K \ll E$ experts.
+- $g_i(x)$ is the **weight** given to expert $i \in K(x)$ on token $x$.
+
+. . .
+
+Two tokens of the same sentence can go to **different experts**.
+
+::: lecture
+Attention mixes the tokens of a sequence, but the MLP is applied to each token on its own: a sequence of $T$ tokens is, for the MLP, a batch of $T$ independent vectors of $\mathbb{R}^d$. This is what makes routing possible: each token can be sent to its own experts, without changing anything for the others. The routing decision is taken again in every MoE layer, so a token can use different experts in different layers.
+:::
+
+## Mixture of Experts: the layer
+<!-- type: content -->
+
+The output of the layer, for a token $x$:
+$$y = \sum_{i \in K(x)} g_i(x)\, \mathrm{Expert}_i(x)$$
+
+where $K(x) = \mathrm{TopK}\big(r(x)\big)$ is the set of the $K$ experts with the **highest scores**.
+
+::: lecture
+The $K$ experts with the highest scores process the token, and their outputs are combined with the weights $g_i(x)$. The other experts do nothing for this token, so the compute per token is that of $K$ experts, whatever $E$. Sparsely-gated MoE layers, where a router picks a few experts out of many, were introduced for recurrent language models by Shazeer et al. (2017), and brought to Transformers by GShard (Lepikhin et al., 2020) and the Switch Transformer (Fedus et al., 2021), which sends each token to a single expert. DeepSeek-V3 (2024) has 256 experts per layer plus a shared one, and sends each token to 8 of them. It has 671B parameters, of which 37B are active for each token. Since 2024, almost every frontier open model is a Mixture of Experts: this section explains how the layer works, why its training needs care, and where the designs are heading.
+:::
+
+## The router and the gates
+<!-- type: content -->
+
+The router is a **linear model**, with one vector $w_i \in \mathbb{R}^d$ per expert:
+$$r(x) = W_r\, x \in \mathbb{R}^E, \qquad r_i(x) = w_i^\top x$$
+
+. . .
+
+The weights $g_i(x)$ are a **softmax** of the selected scores, so that they sum to 1:
+$$g_i(x) = \frac{e^{r_i(x)}}{\sum_{j \in K(x)} e^{r_j(x)}} \qquad \text{for } i \in K(x)$$
+
+::: lecture
+The router is trained with the rest of the model, through the weights $g_i(x)$: the gradient of the loss tells the router whether giving more weight to an expert would have helped. The choice of the top $K$ itself is not differentiable, which is one reason why the training of the router needs care (load balancing, a few slides below). The softmax over the selected scores is the choice of Mixtral; other models take the softmax over all the experts before selecting (Switch Transformer, Qwen), or a sigmoid per expert, renormalized over the selected ones (DeepSeek-V3, Kimi K2, GLM-4.5).
+:::
+
+## The MoE layer
+<!-- type: content -->
+
+![](figs/moe_layer.svg){fig-align="center"}
+
+Recent models add **shared experts**, used by every token.
+
+::: lecture
+The router is tiny: a matrix of $E \times d$ parameters per layer, for example $256 \times 7{,}168$ in DeepSeek-V3, against 44M parameters for a single one of its experts. The selected experts process the token independently, and their outputs are summed with the gates as weights. A shared expert is an ordinary MLP that every token goes through; its output is added without a gate. The MoE layer replaces the MLP of a block, while the attention layer is unchanged; some models keep the MLP dense in the first layers (DeepSeek-V3 in its first 3 layers, GLM-4.5 in its first 3), where routing is least useful.
+:::
+
+::: {.slides .lecture}
+```{python}
+#| eval: true
+#| echo: false
+def moe_routing_trace(n_experts=8, k=2, capacity_factor=1.25, seed=7):
+    """Routing of one batch of tokens through an MoE layer, for the animation: router probabilities,
+    top-k selection, dispatch to the experts with a capacity, and combination. The router is illustrative:
+    its scores depend on the word (plus a little context), so that equal words are routed alike."""
+    words = ["Je", "veux", "qu'", "on", "soit", "sincère", ",", "et", "qu'", "en"]
+    g = torch.Generator().manual_seed(seed)
+    emb = {w: torch.randn(n_experts, generator=g) for w in sorted(set(words))}
+    learned = torch.stack([1.6 * emb[w] + 0.35 * torch.randn(n_experts, generator=g) for w in words])
+    collapsed = learned * 0.4 + torch.tensor([3.2, 2.6] + [0.0] * (n_experts - 2))
+    capacity = int(capacity_factor * len(words) * k / n_experts)
+
+    def route(logits):
+        probs = logits.softmax(-1)
+        top = probs.topk(k, dim=-1)
+        gates = top.values / top.values.sum(-1, keepdim=True)
+        slot, dropped, fill = [], [], [0] * n_experts
+        for t in range(len(words)):                      # first come, first served
+            slot.append([])
+            dropped.append([])
+            for e in top.indices[t].tolist():
+                slot[-1].append(fill[e])
+                dropped[-1].append(fill[e] >= capacity)
+                fill[e] += 1
+        return dict(probs=probs.numpy().round(3), chosen=top.indices.numpy(), gates=gates.numpy().round(3),
+                    slot=slot, dropped=dropped, load=fill)
+
+    good, bad = route(learned), route(collapsed)
+    n_drop = lambda r: sum(map(sum, r["dropped"]))
+    T = len(words)
+    steps = [
+        dict(scenario=0, level=0, text=f"A batch of {T} tokens reaches the MoE layer of a block: each one is a vector "
+             "of the residual stream (here, words of Le Misanthrope)."),
+        dict(scenario=0, level=1, text=f"The router computes one score per expert, r(x) = W_r x, and a softmax turns "
+             f"the {n_experts} scores of each token into probabilities."),
+        dict(scenario=0, level=2, text=f"Each token keeps its top-{k} experts. Their probabilities, renormalized to sum "
+             "to 1, are the gates."),
+        dict(scenario=0, level=3, text="Dispatch: every expert receives the tokens that chose it, and processes them "
+             "as one batch (one matrix product per expert)."),
+        dict(scenario=0, level=4, text=f"Capacity: an expert processes at most C = {capacity_factor} × {T} × {k} / "
+             f"{n_experts} ≈ {capacity} tokens. Here {n_drop(good)} token slot overflows and is dropped."),
+        dict(scenario=0, level=5, text="Combine: each token adds the outputs of its experts, weighted by the gates. "
+             "A dropped slot contributes nothing: the residual connection carries the token."),
+        dict(scenario=1, level=2, text="The same batch with a collapsed router: almost every token picks experts 1 "
+             "and 2."),
+        dict(scenario=1, level=4, text=f"Two experts are overloaded and {sum(l == 0 for l in bad['load'])} others "
+             f"are idle: {n_drop(bad)} of the {T * k} token slots are dropped."),
+        dict(scenario=1, level=5, text="Most tokens get little or no MLP update in this layer, and the idle "
+             "experts receive no gradient: they never learn."),
+    ]
+    return dict(tokens=words, n_experts=n_experts, k=k, capacity=capacity, scenarios=[good, bad], steps=steps)
+```
+:::
+
+## Token choice and capacity
+<!-- type: content -->
+
+**Token choice**: each token picks its $K$ experts. How many tokens will an expert receive?
+
+. . .
+
+On GPUs, an expert processes its tokens as one matrix product of **fixed size**, with $C$ **slots**:
+$$C = c \cdot \frac{T K}{E}$$
+for $T$ tokens, with a **capacity factor** $c \approx 1$ to $1.25$.
+
+. . .
+
+Tokens beyond the capacity are **dropped**: they stay unchanged in the residual stream.
+
+::: lecture
+The routing depends on the data, so the number of tokens sent to an expert changes from batch to batch. Accelerators and their compilers work best with shapes known in advance: the TPUs on which GShard and the Switch Transformer were trained required them; and with expert parallelism, where the experts of a large model are spread over several GPUs, the devices exchange their tokens in buffers of fixed size. A capacity gives every expert a buffer of $C$ slots, filled in the order of the tokens. A batch of $T$ tokens, each sent to $K$ experts, fills $TK$ slots, so $TK/E$ is the load of each expert when the routing is perfectly balanced. With $c = 1$, a perfectly balanced layer fills every slot exactly; a larger $c$ leaves room for imbalance, at the cost of memory and of computation on empty slots. A dropped token is not lost: its MLP output is zero for this expert, and the token goes on to the next layer through the residual connection, with less processing. The animation of the next slide shows a dropped slot.
+:::
+
+## Routing, step by step
+<!-- type: example -->
+
+::: {.slides .lecture}
+```{python}
+#| eval: true
+#| echo: false
+animation("moe", moe_routing_trace())
+```
+:::
+
+::: lecture
+The animation follows a batch of 10 tokens through an MoE layer with 8 experts and top-2 routing. The router is illustrative: its scores depend mostly on the word, which is close to what trained routers do (we measure it on a real model in the lab). After the selection, the tokens are regrouped by expert, so that each expert runs one matrix product on its own batch of tokens. A fixed **capacity** $C = c \cdot TK/E$, where $T$ is the number of tokens of the batch and $c$ the capacity factor, gives every expert a buffer of fixed size, which suits the static shapes of accelerators; the slots that overflow are dropped, and these tokens only keep their residual stream for this layer. With a collapsed router, the same batch overloads two experts while six of them stay idle.
+:::
+
+## Load balancing
+<!-- type: content -->
+
+If we are not careful, the router **collapses**: a few experts get all the tokens, and the others never train.
+
+. . .
+
+**Auxiliary loss** (Switch Transformer, 2021): with $f_i$ the fraction of tokens sent to expert $i$ and $P_i$ its mean router probability,
+$$\mathcal{L}_{\text{balance}} = E \sum_{i=1}^{E} f_i\, P_i,$$
+equal to 1 when the load is uniform, larger otherwise.
+
+::: lecture
+The collapse is a feedback loop: an expert that receives more tokens is trained more, becomes better, and the router sends it even more tokens. With a uniform load, $f_i = 1/E$ for every expert, and since the probabilities $P_i$ sum to 1, the loss is $E \cdot \frac{1}{E} \sum_i P_i = 1$. The fraction $f_i$ is not differentiable, since it counts discrete choices, but $P_i$ is: the gradient lowers the router probabilities of the experts that are already overloaded. The loss is multiplied by a small weight, $10^{-2}$ in the Switch Transformer, before it is added to the language modelling loss.
+:::
+
+::: {.slides .lecture}
+```{python}
+#| eval: true
+#| echo: false
+def moe_load_trace(steps=1000, checkpoints=(0, 25, 50, 100, 200, 400, 700, 1000), n_experts=8, k=2, d=16):
+    """Load of the experts while a small MoE regression model trains, for three balancing strategies.
+    The data has 8 clusters, each with its own linear target; the router starts biased towards 2 experts."""
+    g = torch.Generator().manual_seed(0)
+    centers = torch.randn(n_experts, d, generator=g) * 2
+    cluster = torch.randint(0, n_experts, (4096,), generator=g)
+    xs = centers[cluster] + torch.randn(4096, d, generator=g)
+    ys = (xs * torch.randn(n_experts, d, generator=g)[cluster]).sum(-1, keepdim=True)
+    ys = ys / ys.std()
+    strategies = ["no balancing", "auxiliary loss", "bias balancing"]
+    load = [[None] * 3 for _ in checkpoints]
+    for s, mode in enumerate(strategies):
+        torch.manual_seed(0)
+        router = nn.Linear(d, n_experts, bias=False)
+        w1 = nn.Parameter(torch.randn(n_experts, d, 16) / d ** 0.5)
+        w2 = nn.Parameter(torch.randn(n_experts, 16, 1) / 4)
+        with torch.no_grad():
+            router.weight[:2] += 3.0 * centers.mean(0) / centers.mean(0).norm()
+        bias = torch.zeros(n_experts)
+        opt = torch.optim.Adam([*router.parameters(), w1, w2], 3e-3)
+
+        def forward(x):
+            logits = router(x)
+            probs = logits.softmax(-1)
+            chosen = (logits + bias * (mode == "bias balancing")).topk(k, dim=-1).indices
+            gates = probs.gather(1, chosen)
+            gates = gates / gates.sum(-1, keepdim=True)
+            h = torch.einsum("nd,ndh->nh", x.repeat_interleave(k, 0), w1[chosen.flatten()]).relu()
+            out = torch.einsum("nh,nho->no", h, w2[chosen.flatten()]).view(len(x), k)
+            frac = torch.bincount(chosen.flatten(), minlength=n_experts).float() / chosen.numel()
+            return (out * gates).sum(-1, keepdim=True), probs, frac
+
+        for step in range(steps + 1):
+            if step in checkpoints:
+                with torch.no_grad():
+                    load[checkpoints.index(step)][s] = forward(xs)[2].numpy().round(4)
+            if step == steps:
+                break
+            idx = torch.randint(0, len(xs), (256,), generator=g)
+            out, probs, frac = forward(xs[idx])
+            loss = F.mse_loss(out, ys[idx])
+            if mode == "auxiliary loss":
+                loss = loss + 1.0 * n_experts * (frac * probs.mean(0)).sum()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            if mode == "bias balancing":
+                bias += 0.01 * torch.sign(1 / n_experts - frac)
+    texts = {0: "At initialization, the router favours experts 1 and 2 (dashed line: the uniform load 1/E).",
+             len(checkpoints) - 1: "Without balancing, the collapse persists; the auxiliary loss spreads the load "
+                                   "partly; the bias reaches an almost uniform load, with no extra loss term."}
+    steps_ = [dict(checkpoint=c, text=texts.get(c, f"Training step {t}: the load of each expert, as a fraction of "
+                   "the token slots of a fixed batch.")) for c, t in enumerate(checkpoints)]
+    ymax = float(max(max(max(l) for l in row) for row in load))
+    return dict(names=strategies, steps_trained=list(checkpoints), load=load,
+                ymax=round(min(1.0, ymax * 1.05), 3), steps=steps_)
+```
+:::
+
+## Bias balancing: no auxiliary loss
+<!-- type: content -->
+
+The auxiliary loss competes with the language modelling loss.
+
+. . .
+
+**Bias balancing** (DeepSeek-V3): add a bias $b_i$ to each expert's routing score, used only to *select* the experts. After each step, increase $b_i$ if expert $i$ was underused, decrease it if overloaded. No gradient interference.
+
+::: lecture
+The bias changes which experts are selected, but not the gate values $g_i$, which are still computed from the original scores: it steers the load without distorting the output of the layer. DeepSeek-V3 still adds a balance loss computed on each sequence, with a very small weight, to avoid extreme imbalance within a single sequence. The same "auxiliary-loss-free" balancing is used by Kimi K2 and DeepSeek-V4 (their configurations select the experts with the bias), while the configuration of Qwen3.5 sets an auxiliary loss with a weight of $10^{-3}$.
+:::
+
+## Balancing during training
+<!-- type: example -->
+
+::: {.slides .lecture}
+```{python}
+#| eval: true
+#| echo: false
+animation("moeload", moe_load_trace())
+```
+:::
+
+::: lecture
+A small MoE (8 experts, top-2) learns a regression task on data made of 8 clusters, with a router initialized to favour two experts. The animation shows the load of each expert on a fixed batch during training, for three strategies: no balancing, the auxiliary loss of the Load balancing slide (with weight 1), and the bias balancing of DeepSeek-V3 (previous slide). Without balancing, the two favoured experts keep almost two thirds of the token slots after 1,000 steps, and two experts stay almost unused. The auxiliary loss spreads the load slowly and partly, since it competes with the task loss. The bias reaches an almost uniform load after about 400 steps. The lab runs the same experiment in more detail.
+:::
+
+## Without capacity: dropless MoE and expert choice
+<!-- type: content -->
+
+- **Dropless MoE** (MegaBlocks, Gale et al., 2023): each expert processes **exactly its tokens**, whatever their number, with matrix products of **variable size** (block-sparse or grouped).
+
+. . .
+
+- **Expert choice** (Zhou et al., 2022): turn the choice around. Each **expert picks its top-$C$ tokens** in the batch.
+  - Perfect balance by construction, and important tokens can get more experts.
+  - But a token may get **no expert**, and the choice depends on the **other tokens** of the batch, including future ones.
+
+::: lecture
+Dropping tokens was the price of static shapes: with a capacity factor between 1 and 1.25, a few percent of the token slots overflow in a well-balanced model, and many more early in training. Dropless implementations remove the capacity: the tokens are sorted by expert, and each expert multiplies exactly its own tokens, with block-sparse matrix products (MegaBlocks) or grouped matrix products, one per expert with a variable number of rows. With good load balancing, DeepSeek-V3 drops no tokens during training or inference. Expert choice inverts the selection: the router scores form a matrix of tokens by experts, and each expert takes the $C$ tokens with the highest scores. The load is balanced by construction, and a token that many experts find important is processed by several of them. But the set of tokens an expert takes depends on the whole batch, including the later tokens of the same sequence: during training, a token's routing uses the future, and during generation, when tokens come one at a time, the choice cannot be made in the same way. This breaks causality, and decoder LLMs therefore use token choice.
+:::
+
+## Fine-grained and shared experts
+<!-- type: content -->
+
+![](figs/moe_granularity.svg){fig-align="center"}
+
+**DeepSeekMoE** (Dai et al., 2024): split each expert into $m$ smaller ones, and route to $mK$ **single** small experts, chosen freely; add a few **shared experts**.
+
+::: lecture
+Each row of the figure has the same number of parameters (the total width) and the same compute per token (the coloured width). Splitting each of the 8 experts into 4 smaller ones and routing each token to 8 of the 32 does not change the cost; the router chooses the 8 small experts independently, so that the pieces of one former expert are not kept together, and the number of combinations of experts a token can use grows from 28 to about 10 million, which lets the experts specialize more finely. A shared expert, used by every token, learns what all tokens need, such as common syntax, so that the routed experts do not each spend capacity on it. DeepSeekMoE showed gains from both changes at equal compute, and later work on scaling laws for fine-grained MoE (Krajewski et al., 2024) found that the optimal granularity grows with the compute budget. The limit is the hardware: very small experts give small matrix products, which use the GPU poorly, and more routing traffic.
+:::
+
+## Interview: upcycling a dense model {.interview}
+<!-- type: interview -->
+
+Your team has a well-trained dense 7B model and a budget of about 20% of its pretraining compute. A colleague proposes to turn it into an MoE: copy the MLP of every block into 8 experts, add a randomly initialized router with top-2 routing, and continue pretraining.
+
+What does the new model compute at the first step? What can go wrong during training, and how would you set it up?
+
+::: answer
+**The first step.** This is **sparse upcycling** (Komatsuzaki et al., 2023). If the gates of the two selected experts are renormalized to sum to 1, as in Mixtral, then at initialization all the experts are identical, so the output of the layer is $\sum_i g_i(x)\,\mathrm{MLP}(x) = \mathrm{MLP}(x)$, whatever the router chooses: the upcycled model computes exactly the dense model, with the same loss. This is the point of upcycling: training starts from the quality of the dense checkpoint instead of from scratch. If the gates are not renormalized (a softmax over all 8 experts, then top-2), the output is scaled by $g_1 + g_2 < 1$ and the model starts damaged; the gates must then be rescaled.
+
+**The router does not learn at first.** Since the experts are identical, the output does not depend on which experts are selected, nor on the gates once renormalized: the gradient of the language modelling loss with respect to the router is exactly zero. Only the balancing term (auxiliary loss or bias) moves the router at first. The experts start to differ because they receive different tokens and therefore different gradients, and the router gradient grows as they do. This symmetry breaking is slow, and a known weakness of upcycled models is that their experts stay similar to each other, which wastes capacity. Remedies include adding noise to the copies or re-initializing part of the weights of each expert (Drop-Upcycling, Nakamura et al., 2025), and splitting the MLP into slices along its hidden dimension instead of copying it whole, which gives fine-grained experts.
+
+**Costs.** Copying the MLP 8 times multiplies the parameters of the MLPs by 8: a 7B model with about 4.5B parameters in its MLPs becomes a model of about 38B parameters, which needs the memory of a 38B model for training and serving (Adam states included). With top-2 routing, each token goes through two full copies of the MLP, so the compute per token grows by about 1.6 times (the attention and the embeddings are unchanged): the 20% budget buys fewer tokens than for the dense model. Fine-grained slicing, or top-1 routing with a shared expert, keeps the compute per token closer to the dense model.
+
+**Setup.** Restart with a short warmup and a peak learning rate below that of the original pretraining, since the experts start from a trained solution and a large learning rate would destroy it. Turn on load balancing from the first step, since the router is random and the feedback loop of the collapse starts at once. Initialize the router with small weights, so that the early routing is close to uniform. Monitor the load of each expert per layer, the fraction of dropped tokens if there is a capacity, and the similarity between experts (for example the cosine similarity of their weights), which should decrease.
+
+**Is it worth it?** In the original study, upcycled models outperformed dense models trained further with the same additional compute, and MoEs trained from scratch needed a large budget to catch up; Qwen1.5-MoE was obtained by upcycling a dense Qwen model. Upcycling is a good use of a moderate budget when a strong dense checkpoint exists and memory for serving is available; for a large budget, training the MoE from scratch, with a design chosen for it (fine-grained experts, shared experts), is usually better.
+:::
+
+## MoE in practice {.smaller}
+<!-- type: content -->
+
+| Model | Total | Active | Experts (per token) |
+|---|---|---|---|
+| Mixtral 8x7B (2023) | 47B | 13B | 8 (2) |
+| DeepSeek-V3 (2024) | 671B | 37B | 256 + 1 shared (8) |
+| Kimi K2 (2025) | 1T | 32B | 384 + 1 shared (8) |
+| gpt-oss-120b (2025) | 117B | 5.1B | 128 (4) |
+| Qwen3.5-397B (2026) | 397B | 17B | 512 + 1 shared (10) |
+| DeepSeek-V4-Pro (2026) | 1.6T | 49B | 384 + 1 shared (6) |
+| Kimi K3 (2026) | 2.8T | 104B | 896 + 2 shared (16) |
+
+::: lecture
+The numbers come from the model cards and configuration files on the Hugging Face Hub. The total number of parameters determines the memory needed to serve the model, and the number of active parameters its compute per token: DeepSeek-V3 activates about 5% of its parameters for each token, DeepSeek-V4-Pro about 3%. The models differ in more than their routing: Kimi K2 and DeepSeek-V4 were trained with the Muon optimizer of Section 1, Qwen3.5 alternates three layers of linear attention (Gated DeltaNet, Section 7) with one layer of full attention, and Kimi K3 combines linear attention layers (Kimi Delta Attention) with latent attention. Mixture of Experts is the common denominator of the frontier open models.
+:::
+
+## The trend: sparser and finer
+<!-- type: content -->
+
+![](figs/moe_sparsity.svg){fig-align="center"}
+
+**Sparser**: a smaller fraction of the parameters is active.
+
+**Finer**: more experts, each of them smaller.
+
+::: lecture
+Each point is a model, placed by its total and active parameters, with the number of experts per token and of routed experts in parentheses. The dashed lines are constant fractions of active parameters. From Mixtral (28% active, 8 experts) to the models of 2025 and 2026 (3% to 5% active, 128 to 896 experts), the trend is towards more experts, smaller experts and a lower active fraction: at a fixed compute per token, the total number of parameters keeps growing. What limits it is memory and communication rather than compute: a model of 2.8T parameters needs about 1.4 TB in 4-bit precision, spread over many GPUs, and every token must be sent to the GPUs of its experts.
+:::
+
+## What do experts learn?
+<!-- type: content -->
+
+Not topics. Routing depends mostly on the **token** and its **syntax**:
+
+- Mixtral (Jiang et al., 2024): no clear expert per domain (code, mathematics, biology), but consistent routing of tokens such as indentation in code.
+- OLMoE (Muennighoff et al., 2024): routing is largely set by the token id, and fixed early: after a small part of training, most tokens already go to the experts they will use at the end.
+
+::: lecture
+The name "experts" suggests specialists in medicine or law, but the analyses of trained models do not find this. In Mixtral, the distribution of experts is similar across domains of The Pile, with small differences for mathematics, and the clearest regularities are syntactic: indentation tokens in Python or specific words are consistently routed to the same experts, and consecutive tokens often share an expert. OLMoE, an open MoE released with its training data and checkpoints, found that the routing of a token is largely predicted by its identity, and that the router fixes most of its decisions early in training: the paper calls this router saturation, measured as the fraction of the experts chosen at an intermediate checkpoint that are still chosen by the final model. The lab measures this on a small open MoE: two occurrences of the same token share most of their experts, while the experts are organized around punctuation, function words and pieces of words. DeepSeek-V4 even routes the tokens of its first three MoE layers with a fixed map from token ids to experts (`num_hash_layers` in its configuration), an idea that goes back to hash layers (Roller et al., 2021).
+:::
+
+## Quiz: Mixture of Experts
+<!-- type: quiz -->
+<!-- answer: B -->
+<!-- explanation: Each token is processed by the shared parts (attention, embeddings) and by only K experts. DeepSeek-V3 has 671B parameters in total but activates about 37B per token, so its compute per token is that of a 37B dense model, while its memory footprint is that of a 671B model. -->
+
+**Question**: DeepSeek-V3 has 671B parameters, of which 37B are active per token. Which statement is correct?
+
+A) It needs the memory of a 37B model and the compute of a 671B model.
+
+B) It needs the memory of a 671B model and roughly the compute per token of a 37B model.
+
+C) It needs the memory and the compute of a 37B model.
+
+D) Each expert has 37B parameters.
+
+::: answer
+**B**. Each token is processed by the shared parts (attention, embeddings) and by only $K$ experts. DeepSeek-V3 has 671B parameters in total but activates about 37B per token, so its compute per token is that of a 37B dense model, while its memory footprint is that of a 671B model.
+:::
+
+::: {.lecture .notebook}
+## Lab: Mixture of Experts {#lab-moe .lab}
+
+### Load balancing
+
+Left alone, routing collapses: experts that receive more tokens get better, so they receive even more tokens. We train a small MoE regression model (8 experts, top-2) on data made of 8 clusters, with a router initialized to favour two experts. Three variants:
+
+- **no balancing**;
+- **auxiliary loss** (Switch Transformer): $\mathcal{L}_{\text{balance}} = E \sum_i f_i P_i$, with $f_i$ the fraction of tokens routed to expert $i$ and $P_i$ its mean router probability;
+- **bias balancing** (DeepSeek-V3, "auxiliary-loss-free"): a bias $b_i$ added to the routing scores for the **selection** only; after each step, $b_i$ goes up if expert $i$ was underused, down otherwise.
+
+The layer `BalancedMoE` differs from the `MoE` of the slides by its small experts, which output a single number, by the bias buffer, and by returning the router probabilities and the load that the balancing needs.
+
+```{python}
+class BalancedMoE(nn.Module):
+    def __init__(self, d, n_experts=8, k=2, hidden=32):
+        super().__init__()
+        self.k = k
+        self.router = nn.Linear(d, n_experts, bias=False)
+        self.experts = nn.ModuleList([nn.Sequential(nn.Linear(d, hidden), nn.GELU(), nn.Linear(hidden, 1)) for _ in range(n_experts)])
+        self.register_buffer("bias", torch.zeros(n_experts))
+
+    def forward(self, x, use_bias=False):
+        logits = self.router(x)
+        probs = logits.softmax(-1)
+        chosen = (logits + self.bias * use_bias).topk(self.k, dim=-1).indices      # the bias only affects selection
+        weights = torch.gather(probs, 1, chosen)
+        weights = weights / weights.sum(-1, keepdim=True)
+        out = torch.zeros(len(x), 1)
+        for e, expert in enumerate(self.experts):
+            token, slot = (chosen == e).nonzero(as_tuple=True)
+            if len(token):
+                out[token] += weights[token, slot, None] * expert(x[token])
+        load = torch.bincount(chosen.flatten(), minlength=len(self.experts)).float() / chosen.numel()
+        return out, probs, load
+
+
+torch.manual_seed(0)
+D_IN, E = 16, 8
+centers = torch.randn(E, D_IN) * 2
+cluster = torch.randint(0, E, (8192,))
+X = centers[cluster] + torch.randn(8192, D_IN)
+Y = (X * torch.randn(E, D_IN)[cluster]).sum(-1, keepdim=True)        # a different linear function per cluster
+
+
+def train_moe(mode, steps=1500):
+    torch.manual_seed(0)
+    moe = BalancedMoE(D_IN)
+    with torch.no_grad():                                             # two experts start favoured
+        moe.router.weight[:2] += 3.0 * centers.mean(0) / centers.mean(0).norm()
+    opt = torch.optim.Adam(moe.parameters(), 3e-3)
+    for step in range(steps):
+        idx = torch.randint(0, len(X), (256,))
+        out, probs, load = moe(X[idx], use_bias=(mode == "bias balancing"))
+        loss = F.mse_loss(out, Y[idx])
+        if mode == "auxiliary loss":
+            loss = loss + 1.0 * E * (load * probs.mean(0)).sum()
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        if mode == "bias balancing":
+            with torch.no_grad():
+                moe.bias += 0.01 * torch.sign(1 / E - load)
+    with torch.no_grad():
+        out, _, load = moe(X, use_bias=(mode == "bias balancing"))
+    return load, F.mse_loss(out, Y).item()
+
+
+fig, axes = plt.subplots(1, 3, figsize=(11, 2.8), sharey=True)
+for ax, mode in zip(axes, ["no balancing", "auxiliary loss", "bias balancing"]):
+    load, mse = train_moe(mode)
+    ax.bar(range(E), 100 * load)
+    ax.axhline(100 / E, color="k", ls="--")
+    ax.set_title(f"{mode}\nMSE {mse:.3f}"); ax.set_xlabel("expert")
+axes[0].set_ylabel("% of token slots")
+plt.tight_layout(); plt.show()
+```
+
+Without balancing, two experts receive almost two thirds of the token slots and one expert is almost never used: its parameters are wasted, and the model fits the data worse. The auxiliary loss spreads the load only partially, but already removes most of the error (its weight trades balance against the task loss). Bias balancing reaches an almost uniform load without adding any term to the loss, with an error close to the auxiliary loss.
+
+### Routing in a real MoE
+
+We now open a small open MoE, `granite-3.1-1b-a400m-base` (IBM, 2024): 1.3B parameters, of which about 400M are active per token, with 24 layers of 32 experts and top-8 routing. Its experts are SwiGLU MLPs, stored as one tensor per layer for all the experts (`input_linear`, `output_linear`), and the router is a single linear layer. We load it in bfloat16, about 2.7 GB.
+
+```{python}
+MOE_MODEL = "ibm-granite/granite-3.1-1b-a400m-base"
+moe_tok = AutoTokenizer.from_pretrained(MOE_MODEL)
+moe_model = AutoModelForCausalLM.from_pretrained(MOE_MODEL, dtype=torch.bfloat16, device_map=DEVICE).eval()
+mcfg = moe_model.config
+N_LAYERS, N_EXP, TOP_K = mcfg.num_hidden_layers, mcfg.num_local_experts, mcfg.num_experts_per_tok
+print(f"{MOE_MODEL}: {sum(p.numel() for p in moe_model.parameters()) / 1e9:.2f}B parameters, "
+      f"{N_LAYERS} layers, {N_EXP} experts per layer, top-{TOP_K}")
+print(moe_model.model.layers[0].block_sparse_moe)
+```
+
+A forward hook on the router of every layer records its logits. We run the model on 2,048 tokens of Molière and measure, for a few layers, the load of the most and least used experts, and the entropy of the router probabilities (a uniform router over 32 experts would give $\ln 32 = 3.47$).
+
+```{python}
+router_logits = {}
+
+
+def keep_router_logits(layer):
+    def hook(module, inputs, output):
+        router_logits[layer] = output.float().cpu()
+    return hook
+
+
+moe_hooks = [block.block_sparse_moe.router.layer.register_forward_hook(keep_router_logits(l))
+             for l, block in enumerate(moe_model.model.layers)]
+
+
+@torch.no_grad()
+def routing(text, start=0, n_tokens=2048):
+    """Token ids, router logits (layers x tokens x experts) and chosen experts (layers x tokens x top-k)."""
+    ids = moe_tok(text, return_tensors="pt").input_ids[:, start:start + n_tokens].to(DEVICE)
+    moe_model(ids, use_cache=False)
+    logits = torch.stack([router_logits[l] for l in range(N_LAYERS)])
+    return ids[0].cpu(), logits, logits.topk(TOP_K, dim=-1).indices
+
+
+def expert_load(chosen):
+    """Fraction of the token slots of each expert, per layer."""
+    return F.one_hot(chosen, N_EXP).sum(2).float().mean(1) / TOP_K
+
+
+moe_ids, moe_logits, moe_chosen = routing(moliere)
+moe_load = expert_load(moe_chosen)
+moe_probs = moe_logits.softmax(-1)
+moe_entropy = -(moe_probs * moe_probs.clamp_min(1e-12).log()).sum(-1).mean(1)
+MOE_LAYERS = [0, 6, 12, 18, 23]
+print(pd.DataFrame({
+    "layer": MOE_LAYERS,
+    "most used expert": [f"{100 * moe_load[l].max():.1f}%" for l in MOE_LAYERS],
+    "least used expert": [f"{100 * moe_load[l].min():.2f}%" for l in MOE_LAYERS],
+    "most used / uniform": [f"{N_EXP * moe_load[l].max():.1f}" for l in MOE_LAYERS],
+    "router entropy": [f"{moe_entropy[l]:.2f}" for l in MOE_LAYERS],
+}).to_string(index=False))
+print(f"uniform load: {100 / N_EXP:.1f}% per expert; maximal entropy: ln {N_EXP} = {math.log(N_EXP):.2f}")
+```
+
+On this text, the load is far from uniform: the most used expert of a layer receives 2 to 4 times its uniform share (3.1%), and in the last layers some experts receive almost nothing. Its configuration sets an auxiliary loss of weight $10^{-3}$, which balances the load over the training mixture, not on every text: French theatre is a small part of what the model has seen. The router entropy stays close to its maximum, because the probabilities spread over many experts even though the top-8 is clear.
+
+**Are equal tokens routed alike?** For every token that appears at least twice, we compare the sets of 8 experts chosen at two of its occurrences, with the Jaccard index (size of the intersection over size of the union), and we do the same for pairs of different tokens.
+
+```{python}
+def jaccard(a, b):
+    return len(set(a) & set(b)) / len(set(a) | set(b))
+
+
+moe_gen = torch.Generator().manual_seed(0)
+moe_positions = {}
+for i, t in enumerate(moe_ids.tolist()):
+    moe_positions.setdefault(t, []).append(i)
+same_pairs = [(p[0], p[1]) for p in moe_positions.values() if len(p) >= 2]        # one pair per repeated token
+random_pairs = [(i, j) for i, j in torch.randint(0, len(moe_ids), (2000, 2), generator=moe_gen).tolist()
+                if moe_ids[i] != moe_ids[j]]
+moe_rows = []
+for l in MOE_LAYERS:
+    sets = moe_chosen[l].tolist()
+    moe_rows.append({"layer": l,
+                     "same token, two positions": f"{np.mean([jaccard(sets[i], sets[j]) for i, j in same_pairs]):.2f}",
+                     "two different tokens": f"{np.mean([jaccard(sets[i], sets[j]) for i, j in random_pairs]):.2f}"})
+print(pd.DataFrame(moe_rows).to_string(index=False))
+chance = TOP_K * TOP_K / N_EXP
+print(f"{len(same_pairs)} repeated tokens; two random sets of {TOP_K} experts: {chance / (2 * TOP_K - chance):.2f}")
+```
+
+In the first layer, two occurrences of the same token share almost all their experts (Jaccard index 0.91): at this depth the hidden state is little more than the embedding of the token, and the routing is a function of the token id. Deeper, the context matters more, but two occurrences of a token still share 0.6 to 0.75 of their experts, against about 0.25 for two different tokens (and 0.14 for random sets of experts). This is the token-driven routing described in the lecture.
+
+**What do the experts of a middle layer receive?** For layer 12, we keep the tokens that appear at least 8 times in the text and, for each expert, list those that are routed to it at every one of their occurrences.
+
+```{python}
+MOE_LAYER = 12
+moe_toks = moe_ids.tolist()
+moe_counts = pd.Series(moe_toks).value_counts()
+frequent = moe_counts[moe_counts >= 8].index.tolist()
+moe_rows = []
+for e in range(N_EXP):
+    routed = (moe_chosen[MOE_LAYER] == e).any(-1)
+    share = {t: routed[[i for i, x in enumerate(moe_toks) if x == t]].float().mean().item() for t in frequent}
+    best = sorted(frequent, key=lambda t: (share[t], moe_counts[t]), reverse=True)[:6]
+    moe_rows.append({"expert": e, "load": f"{100 * moe_load[MOE_LAYER, e]:.1f}%",
+                     "score": np.mean([share[t] for t in best]),
+                     "tokens always routed to it (share of occurrences)":
+                         ", ".join(f"{moe_tok.decode([t])!r} {share[t]:.2f}" for t in best)})
+moe_table = pd.DataFrame(moe_rows).sort_values("score", ascending=False).drop(columns="score")
+print(f"Layer {MOE_LAYER}: the experts whose favourite tokens are routed to them most consistently")
+print(moe_table.head(6).to_string(index=False))
+```
+
+The experts are organized by the form of the tokens, not by topic: experts 0 and 28 receive every punctuation mark, line break and the conjunction *et*; experts 11, 30 and 24 receive pieces of words such as *ct*, *eur* or *arb* (the tokenizer of Granite splits French words into many pieces); expert 26 receives short function words and pronouns (*de*, *vous*, *me*).
+
+**Does the domain change the routing?** We compare the load of the experts on our Molière text with their load on another part of the plays, and on Python code (the source of two PyTorch modules), with the total variation distance between the two load distributions.
+
+```{python}
+import inspect
+
+code_text = inspect.getsource(torch.nn.modules.linear) + inspect.getsource(torch.nn.modules.activation)
+_, _, code_chosen = routing(code_text)
+_, _, other_chosen = routing(moliere, start=2048)                  # another part of the same plays
+code_load, other_load = expert_load(code_chosen), expert_load(other_chosen)
+print(pd.DataFrame({
+    "layer": MOE_LAYERS,
+    "Molière vs Molière": [f"{0.5 * (moe_load[l] - other_load[l]).abs().sum():.2f}" for l in MOE_LAYERS],
+    "Molière vs Python code": [f"{0.5 * (moe_load[l] - code_load[l]).abs().sum():.2f}" for l in MOE_LAYERS],
+}).to_string(index=False))
+print("total variation distance between the loads of the experts (0: same load, 1: disjoint experts)")
+for h in moe_hooks:
+    h.remove()
+del moe_model, router_logits, moe_logits, moe_probs
+free_memory()
+```
+
+Two parts of Molière give almost the same load (distance 0.03 to 0.05), while Python code moves 22% to 38% of the load to other experts, more in the last layers. So the load does depend on the domain. This is consistent with token-driven routing: code and French theatre are made of different tokens, and each token goes to its usual experts. It does not show that some experts are "code experts" in the sense of knowledge; separating the two would require comparing the routing of the same tokens in the two domains.
+:::
+
+## Interview: serving a Mixture of Experts {.interview}
+<!-- type: interview -->
+
+Mixtral 8x7B has 47B parameters, of which 13B are active for each token (top-2 routing among 8 experts). A colleague claims that it can be served as fast as a dense 13B model.
+
+Is this true when generating for a single user? For a batch of 64 users? What else changes?
+
+::: answer
+**Where the parameters are.** Mixtral has $d = 4{,}096$, 32 layers, GQA with 8 key-value heads, and 8 SwiGLU experts of hidden size 14,336 per layer. One expert of one layer has $3 \times 4{,}096 \times 14{,}336 = 176$M parameters, so the experts hold 45.1B parameters, while the attention (1.3B) and the embeddings (0.26B) are shared. A token uses the shared parts and two experts per layer: $1.6 + 2 \times 32 \times 0.176 \approx 12.9$B active parameters, out of 46.7B.
+
+**Memory first.** Whatever the batch, all 47B parameters must be in memory, since any token may be routed to any expert: 94 GB in bfloat16, more than one 80 GB GPU. The comparison with a dense 13B model, 26 GB, fails at the first step: Mixtral needs two GPUs or a quantized format. The memory is set by the total parameters, the compute by the active ones (the quiz of this section).
+
+**Batch of one: the claim is roughly true.** Decoding is memory-bound, since each new token reads all the weights from memory for little computation: the time per token is the time to read the weights it uses. With a single sequence, each step reads the shared weights and the two chosen experts of each layer, about 13B parameters, like a dense 13B model, provided that the kernel only loads the selected experts. The experts change from token to token, but that does not matter for a single step.
+
+**Batch of 64: the claim is false.** Each of the 64 tokens of a step picks 2 of the 8 experts of each layer. If the routing were uniform and independent, the probability that a given expert is chosen by none of them would be $(6/8)^{64} \approx 10^{-8}$; already for 16 tokens it is $(6/8)^{16} \approx 1\%$. So at every step, all the experts are read: the memory traffic is that of a 47B dense model, more than three times that of a 13B one, while the compute per token stays that of 13B parameters. The arithmetic intensity is lower than for a dense model at the same batch size: each expert only sees $64 \times 2 / 8 = 16$ tokens per step, so a Mixture of Experts needs a batch $E/K = 4$ times larger than a dense model to become compute-bound. Only in that regime, at large batch, does the full advantage of sparsity appear: the throughput in tokens per second approaches that of a 13B model, with the quality of a much larger one (Mixtral matches or beats Llama 2 70B on most benchmarks of its paper, Jiang et al., 2024).
+
+**What else changes.**
+
+- **Expert parallelism.** Large MoEs put different experts on different GPUs. Each MoE layer then needs two all-to-all communications, one to send each token to its experts and one to bring the results back, and their cost can dominate on slow interconnects.
+- **Load balance at inference.** The step time is set by the most loaded expert or GPU, and real routing is not uniform: popular experts become stragglers. Training uses a capacity factor and drops the tokens that overflow an expert (Fedus et al., 2021); at inference, dropping tokens is not acceptable, so servers replicate the popular experts instead (DeepSeek-V3 does this).
+- **Kernels.** The experts are run as a grouped matrix product, one small product per expert with a variable number of tokens, which is less efficient than one large dense product.
+- **Quantization and offloading.** Since most of the weights sit in experts that are each used rarely, MoEs are good candidates for aggressive quantization of the experts (gpt-oss stores them in MXFP4, and DeepSeek-V4 in FP4), and local runtimes can keep the experts in CPU memory and the shared layers on the GPU.
+
+**The summary a strong candidate gives.** A Mixture of Experts trades memory for compute. It is the right choice for a provider serving large batches on many GPUs, where compute per token is what costs money; it is a poor choice for a single user on one GPU, where the memory footprint and the bandwidth are the binding constraints and a dense model of the same memory size is usually better.
+:::

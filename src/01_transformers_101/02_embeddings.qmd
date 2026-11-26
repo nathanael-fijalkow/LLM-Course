@@ -1,0 +1,390 @@
+# 2. Embeddings {#2-embeddings requires="1.1"}
+<!-- type: content -->
+
+In Machine Learning, we distinguish between **discrete** (**sparse**) and **continuous** (**dense**) representations.
+
+<br>
+
+The <u>key idea</u>: represent each token as a vector in a vector space, called the **latent space**.
+
+::: lecture
+The discrete representation of token $i$ is the one-hot vector $e_i \in \mathbb{R}^V$, with a 1 in position $i$ and 0 elsewhere. It is sparse, and all tokens are at the same distance from each other: *cat* is as far from *kitten* as from *philosophy*. The dense representation is a vector of dimension $d_{\text{model}}$, much smaller than $V$ (768 for GPT-2, against 50,257 tokens), whose coordinates are learned. Since similar tokens play similar roles in next-token prediction, training places them close to each other.
+
+This idea, learning a vector per word jointly with the language model, comes from Bengio et al. (2003), *A Neural Probabilistic Language Model*.
+:::
+
+## Example
+<!-- type: example -->
+
+Concretely, an **embedding matrix** maps each token into a dense vector: it is a **look-up table**.
+
+```{python}
+#| eval: true
+#| class-source: hide-on-slides
+#| code-fold: true
+from transformers import GPT2Model
+model = GPT2Model.from_pretrained("gpt2").eval()
+E = model.wte.weight.detach().numpy()            # (50257, 768): one row per token, used by the 3D slide
+```
+
+![](figs/embedding_lookup.svg){width="95%" fig-align="center"}
+
+::: lecture
+The embedding matrix $E$ has one row per token, $V \times d_{\text{model}}$ in total. Looking up token $i$ returns row $i$, which is also the product $e_i^\top E$ of the one-hot vector with the matrix. The rows are parameters of the model, trained with all the others.
+:::
+
+## A 3D visualization of the latent space
+<!-- type: example -->
+
+GPT-2 embeddings of 30 words, placed in 3D to preserve their cosine distances (MDS). Drag to rotate.
+
+```{python}
+#| eval: true
+#| class-source: hide-on-slides
+#| code-fold: true
+import plotly.graph_objects as go
+from IPython.display import HTML, display
+import numpy as np
+from sklearn.manifold import MDS
+from sklearn.metrics.pairwise import cosine_distances
+
+categories = {   
+    "days"     : ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Sunday"],
+    "countries": ["France", "Germany", "Italy", "Spain", "Japan", "China"],
+    "colours"  : ["red", "blue", "green", "yellow", "purple", "orange"],
+    "animals"  : ["dog", "cat", "horse", "cow", "sheep", "pig"],
+    "family"   : ["mother", "father", "sister", "brother", "son", "daughter"],
+}
+colors = {"days": "#268bd2", "countries": "#cb4b16", "colours": "#859900", "animals": "#b58900", "family": "#d33682"}
+
+words = [w for ws in categories.values() for w in ws]
+X = E[[enc.encode(" " + w)[0] for w in words]]
+X3 = MDS(n_components=3, metric="precomputed", init="classical_mds",
+         random_state=0).fit_transform(cosine_distances(X))
+
+fg, grid = "#eee8d5", "rgba(238, 232, 213, 0.08)"
+fig = go.Figure()
+for cat, ws in categories.items():
+    idx = [words.index(w) for w in ws]
+    fig.add_trace(go.Scatter3d(
+        x=X3[idx, 0], y=X3[idx, 1], z=X3[idx, 2],
+        mode="markers+text", name=cat, text=ws,
+        textposition="top center", textfont=dict(size=13, color=fg),
+        marker=dict(size=6, color=colors[cat], opacity=0.95),
+    ))
+axis = dict(showbackground=False, showticklabels=False, gridcolor=grid, zerolinecolor=grid,
+            title=dict(font=dict(color=fg)))
+fig.update_layout(
+    paper_bgcolor="#002b36", plot_bgcolor="#002b36",   
+    scene=dict(xaxis=dict(axis, title_text=""), yaxis=dict(axis, title_text=""),
+               zaxis=dict(axis, title_text=""), bgcolor="rgba(0, 0, 0, 0)",
+               aspectmode="cube", camera=dict(eye=dict(x=0.92, y=-0.52, z=0.86))),
+    legend=dict(itemsizing="constant", font=dict(color=fg, size=14)),
+    margin=dict(l=0, r=0, t=10, b=0), width=1050, height=500,
+)
+display(HTML(fig.to_html(full_html=False, include_plotlyjs="cdn", include_mathjax=False)))
+```
+
+::: lecture
+Multidimensional scaling (MDS) looks for points in 3D whose distances are as close as possible to the given ones, here the cosine distances between the 768-dimensional embeddings. The five categories form separate groups, although GPT-2 was never told about categories: the groups come from next-token prediction alone, because words of the same category appear in similar contexts.
+:::
+
+## The linear representation hypothesis
+<!-- type: content -->
+
+> Concepts and relationships are encoded as directions in the latent space
+
+. . .
+
+What do these operations have in common?
+
+* embedding(`Man`) - embedding(`Woman`)
+* embedding(`King`) - embedding(`Queen`)
+* embedding(`Actor`) - embedding(`Actress`)
+
+. . .
+
+**Answer**: they are approximately equal (they all represent the same concept, the *gender* direction).
+
+::: lecture
+This observation was made popular by word2vec (Mikolov et al., 2013), where embedding(`King`) - embedding(`Man`) + embedding(`Woman`) is closest to embedding(`Queen`). The hypothesis that concepts are directions, and not single neurons, is the starting point of much of interpretability research: Part 9 looks for such directions inside a trained Transformer.
+:::
+
+## Cosine similarity
+<!-- type: content -->
+
+The cosine similarity between two vectors $x$ and $y$ is defined as:
+$$\text{sim}(x, y) = \frac{x \cdot y}{\|x\| \|y\|}$$
+
+. . .
+
+![](figs/cosine_similarity.svg){width=58% fig-align="center"}
+
+. . .
+
+This is how we measure similarity in the latent space.
+
+::: lecture
+The cosine similarity is the cosine of the angle between the two vectors: it is 1 for vectors pointing in the same direction, 0 for orthogonal vectors and -1 for opposite ones.
+:::
+
+## Some examples
+<!-- type: example -->
+
+```{=html}
+<table style="font-size: 0.75em; width: 100%; white-space: nowrap;">
+<thead><tr><th>Word 1</th><th>Word 2</th><th>Cosine similarity</th><th></th></tr></thead>
+<tbody>
+<tr><td><code>cat</code></td><td><code>kitten</code></td><td><div style="display:flex; align-items:center; gap:0.5em;"><div style="width:7em; height:0.55em; background:rgba(238, 232, 213, 0.12); border-radius:3px;"><div style="width:90%; height:100%; background:#268bd2; border-radius:3px;"></div></div><span>0.90</span></div></td><td><em>near synonyms</em></td></tr>
+<tr><td><code>king</code></td><td><code>queen</code></td><td><div style="display:flex; align-items:center; gap:0.5em;"><div style="width:7em; height:0.55em; background:rgba(238, 232, 213, 0.12); border-radius:3px;"><div style="width:80%; height:100%; background:#268bd2; border-radius:3px;"></div></div><span>0.80</span></div></td><td><em>gender pair</em></td></tr>
+<tr><td><code>coffee</code></td><td><code>tea</code></td><td><div style="display:flex; align-items:center; gap:0.5em;"><div style="width:7em; height:0.55em; background:rgba(238, 232, 213, 0.12); border-radius:3px;"><div style="width:75%; height:100%; background:#268bd2; border-radius:3px;"></div></div><span>0.75</span></div></td><td><em>same category</em></td></tr>
+<tr><td><code>hot</code></td><td><code>cold</code></td><td><div style="display:flex; align-items:center; gap:0.5em;"><div style="width:7em; height:0.55em; background:rgba(238, 232, 213, 0.12); border-radius:3px;"><div style="width:70%; height:100%; background:#268bd2; border-radius:3px;"></div></div><span>0.70</span></div></td><td><em>antonyms</em></td></tr>
+<tr><td><code>car</code></td><td><code>banana</code></td><td><div style="display:flex; align-items:center; gap:0.5em;"><div style="width:7em; height:0.55em; background:rgba(238, 232, 213, 0.12); border-radius:3px;"><div style="width:10%; height:100%; background:#93a1a1; border-radius:3px;"></div></div><span>0.10</span></div></td><td><em>unrelated</em></td></tr>
+<tr><td><code>dog</code></td><td><code>philosophy</code></td><td><div style="display:flex; align-items:center; gap:0.5em;"><div style="width:7em; height:0.55em; background:rgba(238, 232, 213, 0.12); border-radius:3px;"><div style="width:0%; height:100%; background:#93a1a1; border-radius:3px;"></div></div><span>0.00</span></div></td><td><em>unrelated</em></td></tr>
+</tbody>
+</table>
+```
+
+::: lecture
+These values are indicative: the actual numbers depend on the embedding model. Note that antonyms such as *hot* and *cold* are close. They appear in the same contexts (*the water is hot*, *the water is cold*), so a model trained on contexts places them close to each other, although their meanings are opposite.
+:::
+
+## Interview: how many concepts fit in 768 dimensions? {.interview}
+<!-- type: interview -->
+
+The embedding space of GPT-2 has dimension $d_{\text{model}} = 768$, so it contains at most 768 orthogonal directions.
+
+Does this mean that GPT-2 can represent at most 768 concepts as directions?
+
+::: answer
+**No: almost orthogonal is enough, and there are exponentially many almost orthogonal directions.** Exactly orthogonal directions are limited to $d_{\text{model}}$. But if we only ask that any two directions have a cosine similarity at most $\varepsilon$ in absolute value, the number of directions that fit grows exponentially with $d_{\text{model}}$.
+
+We can see that using random vectors. If $u$ and $v$ are independent random unit vectors of $\mathbb{R}^{d_{\text{model}}}$, their cosine similarity has mean 0 and standard deviation $1/\sqrt{d_{\text{model}}}$ (0.036 for $d_{\text{model}} = 768$), and its tail is Gaussian:
+$$\Pr\big(|\cos(u, v)| > \varepsilon\big) \le 2\, e^{-d_{\text{model}} \varepsilon^2 / 2}.$$
+For $N$ random vectors, a union bound over the $N^2/2$ pairs shows that all pairs are $\varepsilon$-orthogonal with positive probability as soon as $N^2 e^{-d_{\text{model}}\varepsilon^2/2} < 1$, that is, for $N$ up to about $e^{d_{\text{model}} \varepsilon^2 / 4}$. With $d_{\text{model}} = 768$ and $\varepsilon = 0.3$, this is already more than $10^7$ directions. This is the phenomenon behind the Johnson-Lindenstrauss lemma: $N$ points can be embedded in dimension $O(\log N / \varepsilon^2)$ with all their pairwise distances preserved up to a factor $1 \pm \varepsilon$.
+
+**Superposition.** Neural networks exploit this. Elhage et al. (2022), *Toy Models of Superposition*, show that when features are sparse, that is, rarely active at the same time, a model represents many more features than it has dimensions, each as a direction, and accepts a small interference between them. The interference acts as noise, which the non-linearities can partly filter out: a ReLU with a negative bias ignores small activations. The sparser the features, the more of them fit; important and frequent features get their own nearly orthogonal directions, while rare ones share.
+
+**Consequences.**
+
+- Individual neurons are often **polysemantic**: they respond to several unrelated concepts, since the concepts are not aligned with the coordinate axes. Reading a model neuron by neuron does not work.
+- To recover the features, interpretability research trains **sparse autoencoders**, which learn an overcomplete dictionary of directions: Templeton et al. (2024) extracted up to 34 million features from the residual stream of Claude 3 Sonnet. Part 9 comes back to this.
+
+**A related practical point.** The vectors of trained language models are not spread uniformly on the sphere: they are **anisotropic**, concentrated in a narrow cone (Ethayarajh, 2019, for contextual representations), so that even unrelated tokens have clearly positive cosine similarities. Subtracting the mean vector before computing similarities removes most of this effect, which we do when embeddings are used for retrieval (Part 6).
+:::
+
+## Some statistics
+<!-- type: content -->
+
+::: {style="font-size: 0.7em;"}
+
+  Model                          Embedding dim
+  ------------------------------ ---------------
+  GPT-2 small (2019)             768
+  Qwen2.5-0.5B (2024)            896
+  Qwen3-0.6B (2025)              1,024
+  gpt-oss-120b (2025)            2,880
+  Qwen3-235B-A22B (2025)         4,096
+  Mistral Small 3.1 24B (2025)   5,120
+  DeepSeek-V3 (2024)             7,168
+  Kimi K2 (2025)                 7,168
+  GPT-3 (2020)                   12,288
+  Llama 3 405B (2024)            16,384
+
+:::
+
+::: lecture
+The embedding dimension grows with the size of the model, but much more slowly than the number of parameters: from GPT-2 small (124M parameters) to Llama 3 405B, the dimension grows about 20 times and the number of parameters about 3,000 times. Most of the growth goes into the depth and into the width of the MLPs.
+:::
+
+## Key takeaway so far
+<!-- type: content -->
+
+We have discussed the first two steps:
+
+* The text (prompt) is decomposed into **tokens**, which are represented by integers.
+* Each token is mapped into a **dense vector**.
+
+> The actual input of the model is a sequence of dense vectors, representing the sequence of tokens.
+
+. . .
+
+The next step is to understand how the model processes these vectors to generate the next token.
+
+## Quiz: From text to model input
+<!-- type: quiz -->
+
+**Question**: Which sequence correctly describes the pipeline from raw text to Transformer input?
+
+A) Text → Dense vectors → Tokens → Integers
+
+B) Text → Integers → Tokens → Dense vectors
+
+C) Text → Tokens → Integers → Dense vectors
+
+D) Text → Tokens → Dense vectors → Integers
+
+::: answer
+**C**. The text is split into tokens, each token gets an integer ID, and each ID is looked up in the embedding matrix to produce a dense vector.
+:::
+
+::: {.lecture .notebook}
+## Lab: the training loop and a bigram model {#lab-bigram .lab}
+
+### Global hyperparameters
+
+These two values are shared by all models. Feel free to change them!
+
+```{python}
+CONTEXT = 128   # characters of history the model can see
+BATCH   = 64    # sequences processed in one gradient step
+```
+
+### Shared utilities
+
+A batch is a set of random windows of the text. The targets are the same windows shifted by one character: position $t$ of `y` is the character that follows position $t$ of `x`, so one window gives `CONTEXT` next-character predictions (Section 6).
+
+```{python}
+def get_batch(split, ctx=None, batch=None):
+    # Sample a random batch of (input, target) sequences; y is x shifted by one position.
+    ctx, batch = ctx or CONTEXT, batch or BATCH
+    data = train_data if split == "train" else val_data
+    ix = torch.randint(len(data) - ctx, (batch,))
+    x = torch.stack([data[i:i + ctx] for i in ix])
+    y = torch.stack([data[i + 1:i + ctx + 1] for i in ix])
+    return x.to(device), y.to(device)
+
+
+xb, yb = get_batch("train")
+print(f"Batch x: {tuple(xb.shape)}  (batch x context)")
+print(f"Batch y: {tuple(yb.shape)}  (y[i] = x[i] shifted by 1)")
+print(f"First input (decoded): {decode(xb[0].tolist())[:60]!r}")
+```
+
+Text generation, the training loop and the plots. Generation is the loop of Section 6: feed the text, read the logits at the last position, sample, append.
+
+```{python}
+@torch.no_grad()
+def generate_chars(model, seed_text, n_chars=300, temperature=1.0, top_k=None, ctx=None, seed=0):
+    # Autoregressively generate n_chars characters.
+    # temperature > 1 = more random, < 1 = more confident; top_k = sample only among the k most likely tokens.
+    torch.manual_seed(seed)
+    model.eval()
+    ctx = ctx or CONTEXT
+    ids = encode(seed_text)
+    for _ in range(n_chars):
+        x = torch.tensor([ids[-ctx:]], dtype=torch.long, device=device)      # keep the last ctx characters
+        logits, _ = model(x)
+        logits = logits[0, -1] / temperature
+        if top_k is not None:
+            v, _ = torch.topk(logits, min(top_k, vocab_size))
+            logits[logits < v[-1]] = float("-inf")
+        ids.append(torch.multinomial(F.softmax(logits, dim=-1), 1).item())
+    return decode(ids)
+```
+
+```{python}
+def train_loop(model, n_steps, lr=3e-3, eval_every=None, cosine_decay=False, ctx=None, verbose=True, seed=0):
+    # Train with AdamW; return a list of {step, train, val} dicts for plotting.
+    torch.manual_seed(seed)
+    n_steps = max(1, int(n_steps * STEPS_SCALE))
+    eval_every = eval_every or max(1, n_steps // 10)
+    model.to(device).train()
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-1)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=n_steps, eta_min=lr / 30) if cosine_decay else None
+    history, t0 = [], time.time()
+    for step in range(n_steps + 1):
+        if step % eval_every == 0 or step == n_steps:
+            model.eval()
+            with torch.no_grad():
+                tl = np.mean([model(*get_batch("train", ctx))[1].item() for _ in range(10)])
+                vl = np.mean([model(*get_batch("val", ctx))[1].item() for _ in range(10)])
+            history.append({"step": step, "train": float(tl), "val": float(vl)})
+            if verbose:
+                print(f"step {step:5d}/{n_steps}  |  train {tl:.3f}  val {vl:.3f}  |  {time.time() - t0:.0f}s")
+            model.train()
+        if step < n_steps:
+            x, y = get_batch("train", ctx)
+            _, loss = model(x, y)
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            if sched:
+                sched.step()
+    if not verbose:
+        print(f"{n_steps} steps in {time.time() - t0:.0f}s: train {history[-1]['train']:.3f}, val {history[-1]['val']:.3f}")
+    return history
+
+
+def plot_losses(*histories, labels=None, title=None):
+    # Overlay training (solid) and validation (dashed) curves.
+    fig, ax = plt.subplots(figsize=(9, 3.5))
+    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    for i, h in enumerate(histories):
+        label, color = (labels[i] if labels else f"Model {i + 1}"), colors[i % len(colors)]
+        steps = [e["step"] for e in h]
+        ax.plot(steps, [e["train"] for e in h], color=color, linewidth=1.5, label=f"{label} (train)")
+        ax.plot(steps, [e["val"] for e in h], color=color, linewidth=1.5, linestyle="--", label=f"{label} (val)")
+    ax.set_xlabel("step"); ax.set_ylabel("cross-entropy loss"); ax.legend(fontsize=8, ncol=2)
+    if title:
+        ax.set_title(title)
+    plt.tight_layout(); plt.show()
+
+
+def count_params(model):
+    return sum(p.numel() for p in model.parameters())
+```
+
+### Baseline: what is a good loss?
+
+A model that assigns equal probability to all characters would achieve:
+$$\mathcal{L}_{\text{random}} = -\log\left(\frac{1}{V}\right) = \log V$$
+
+```{python}
+random_loss = math.log(vocab_size)
+print(f"Random baseline loss: {random_loss:.3f}  (= log {vocab_size})")
+```
+
+### Model 1: Bigram
+
+**Idea**: predict the next character using *only* the previous character.
+
+The model is a single embedding matrix of size `vocab_size × vocab_size`, used as a look-up table as in this section, except that the row of character `i` is directly the vector of logits for the character that follows `i`. This is equivalent to learning the character-level statistics $P(c_{t+1} \mid c_t)$.
+
+```{python}
+class BigramModel(nn.Module):
+    """
+    Predict the next token from the current token only.
+    The learned table[i] is the logit vector for what follows token i.
+    """
+    def __init__(self, vocab_size):
+        super().__init__()
+        self.table = nn.Embedding(vocab_size, vocab_size)
+
+    def forward(self, x, y=None):
+        logits = self.table(x)   # (B, T, V)
+        loss   = None
+        if y is not None:
+            loss = F.cross_entropy(logits.view(-1, vocab_size), y.view(-1))
+        return logits, loss
+
+
+print(f"BigramModel: {count_params(BigramModel(vocab_size)):,}  (= {vocab_size}²)")
+```
+
+```{python}
+bigram_model = BigramModel(vocab_size)
+bigram_history = train_loop(bigram_model, n_steps=1000)
+```
+
+```{python}
+plot_losses(bigram_history, labels=["Bigram"])
+```
+
+```{python}
+print(generate_chars(bigram_model, seed_text="DORINE\n", n_chars=300))
+```
+
+The bigram model knows which characters tend to follow which (a vowel after a consonant, a capital after a newline), and nothing else: no words, no memory.
+:::

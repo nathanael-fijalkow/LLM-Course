@@ -1,0 +1,255 @@
+# 5. Positional Information {#5-positions}
+<!-- type: content -->
+
+Attention is **permutation-equivariant**: shuffle the input tokens, and the outputs are shuffled the same way. Without positional information, *"dog bites man"* and *"man bites dog"* are the same bag of tokens.
+
+**Why**: the matrices $Q, K, V$ are shared by all positions, so $q_i = Q x_i$, $k_i = K x_i$, $v_i = V x_i$ depend only on the token $x_i$, not on $i$. The output $\sum_j \mathrm{softmax}_j(q_i \cdot k_j)\, v_j$ is a sum over the keys, which does not depend on their order.
+
+::: lecture
+Formally, if $\pi$ permutes the tokens of the input $X$, attention without positional information satisfies $\mathrm{Attn}(\pi(X)) = \pi(\mathrm{Attn}(X))$, and the MLP acts on each token separately. The causal mask breaks this symmetry a little, since each token only sees those before it, and causal language models without any positional embedding do learn some positional information (Haviv et al., 2022). All the models of this lecture, however, give the positions explicitly.
+:::
+
+## Sinusoidal embeddings (2017)
+<!-- type: content -->
+
+Add to each token embedding a vector $p(\text{pos})$ that depends only on its position:
+$$\begin{aligned} p(\text{pos}, 2t) &= \sin(\omega_t\, \text{pos}) \\ p(\text{pos}, 2t+1) &= \cos(\omega_t\, \text{pos}) \end{aligned}$$
+
+- Each **pair of dimensions** $(2t, 2t+1)$, for $0 \le t < d/2$, is a sine and a cosine of the position, at its own **frequency** $\omega_t = 10000^{-2t/d}$.
+- The frequencies **decrease** geometrically from 1 to about $10^{-4}$, like the hands of a clock.
+
+## Sinusoidal embeddings, pictured {.nostretch}
+<!-- type: example -->
+
+Two constants: **128 positions** (columns), **$d = 64$ dimensions** (rows).
+
+```{python}
+#| eval: true
+#| out-width: 100%
+def sinusoidal(n_pos, d):
+    pos = torch.arange(n_pos).unsqueeze(1).float()
+    freq = torch.exp(torch.arange(0, d, 2).float() * -(math.log(10000.0) / d))
+    pe = torch.zeros(n_pos, d)
+    pe[:, 0::2], pe[:, 1::2] = torch.sin(pos * freq), torch.cos(pos * freq)
+    return pe
+
+plt.figure(figsize=(10, 2.1)); plt.imshow(sinusoidal(128, 64).T, aspect="auto", cmap="RdBu")
+plt.xlabel("position"); plt.ylabel("dimension"); plt.grid(False); plt.tight_layout(); plt.show()
+```
+
+Above dimension 40 the rows look constant: their periods (2,000 to 47,000 tokens) far exceed 128 positions.
+
+::: lecture
+Together, the pairs give every position a distinct vector. Each pair of dimensions holds a sine and a cosine at one frequency, and the frequencies decrease geometrically from 1 to about $10^{-4}$ radian per token: the first dimensions oscillate quickly and the last ones slowly, like the hands of a clock. The plot shows the vectors of the first 128 positions for $d = 64$. The rows above dimension 40 are not identical, but they change too slowly to show: pair 20 (dimensions 40 and 41) turns by 0.4 radian over the 128 positions, and the last pair by less than 0.02. These pairs are useless to tell apart neighbouring tokens, but they are the only ones that distinguish positions thousands of tokens apart. Learned positional embeddings, one trained vector per position, work about as well within the training length (GPT-2 uses them), but cannot represent a position beyond it.
+:::
+
+## Sinusoidal embeddings: the periods
+<!-- type: content -->
+
+Pair $t$ has period $2\pi/\omega_t$ tokens:
+
+- fastest pair ($t = 0$): $2\pi \approx 6$ tokens, whatever $d$;
+- slowest pair ($t = d/2 - 1$): about 47,000 tokens for $d = 64$ (the plot), 61,000 for $d = 512$ (the 2017 Transformer), at most $2\pi \cdot 10^4 \approx 63{,}000$.
+
+. . .
+
+With base 10,000 and $d = 512$, positions up to about 61,000 can **in theory** be told apart; **in practice**, the context is limited by the training length.
+
+::: lecture
+The slowest frequency is $\omega_{d/2-1} = 10000^{-(d-2)/d} = 10^{-4} \cdot 10000^{2/d}$, which is why its period depends on $d$ and approaches $2\pi \cdot 10^4$ for large $d$. Within one period of the slowest pair, its angle alone is different for every position, which gives this theoretical range. Beyond it, the vector of all pairs still never repeats exactly, since the periods are not multiples of each other, but distant positions are told apart only by small differences in the phases, which a model cannot rely on. In practice, sinusoidal embeddings generalize poorly to sequences longer than those seen in training: Press et al. (2022) observed that the perplexity of such models degrades quickly beyond the training length, which motivated relative schemes such as ALiBi and RoPE.
+:::
+
+## RoPE: rotary positional embeddings
+<!-- type: content -->
+
+RoPE (Su et al., 2021) does **not add** a vector to the embeddings: **inside each attention head**, at every layer, it **rotates** the query and the key of each token.
+
+The angle of the rotation is proportional to $m$, the **position** of the token in the sequence ($m = 0, 1, 2, \dots$).
+
+## RoPE: the rotation
+<!-- type: content -->
+
+The query is cut into $d/2$ **pairs of dimensions** $(2i, 2i+1)$, $0 \le i < d/2$, where $d$ is the head dimension (64 or 128). Pair $i$ is rotated by the angle $m\,\theta_i$, with $\theta_i = 10000^{-2i/d}$:
+$$\begin{pmatrix} q_{2i} \\ q_{2i+1} \end{pmatrix} \mapsto \begin{pmatrix} \cos m\theta_i & -\sin m\theta_i \\ \sin m\theta_i & \cos m\theta_i \end{pmatrix} \begin{pmatrix} q_{2i} \\ q_{2i+1} \end{pmatrix}$$
+
+The key is rotated in the same way.
+
+::: lecture
+Queries and keys are rotated, values are not: RoPE only changes the attention scores. The rotation $R_m$ at position $m$ is block diagonal, made of $d/2$ rotations of the plane, one for each pair of dimensions, at the frequencies of the sinusoidal embeddings. The constant 10,000, called the **base**, is a hyperparameter of the architecture, fixed before training: the frequencies $\theta_i$ decrease from 1 to about $1/10{,}000$, and the slowest pairs must turn slowly enough to tell apart positions far away in the context; the slide on long contexts below explains why recent models use a larger base.
+:::
+
+## RoPE: the key property
+<!-- type: content -->
+
+Rotations compose: $R_m^\top R_n = R_{n-m}$, so
+$$\langle R_m q, R_n k \rangle = \langle q, R_{n-m} k \rangle$$
+
+The attention score depends only on the **relative** position $n - m$.
+
+::: lecture
+Since $R_m^\top = R_{-m}$, the score between the query at position $m$ and the key at position $n$ is $q^\top R_m^\top R_n k = q^\top R_{n-m} k$: the absolute positions cancel and only their difference remains. Unlike the sinusoidal embeddings, which are added once to the input, RoPE is applied inside the attention of every layer.
+:::
+
+## Long contexts and the RoPE base {.nostretch}
+<!-- type: example -->
+
+Pair $i$ has wavelength $2\pi / \theta_i$. Llama 3 raises the base to 500,000 for 128k tokens; YaRN rescales the frequencies of a trained model.
+
+```{python}
+#| eval: true
+#| out-width: 100%
+d = 128
+plt.figure(figsize=(10, 3.0))
+for base in [1e4, 5e5]:
+    theta = base ** (-torch.arange(0, d // 2).float() * 2 / d)
+    plt.semilogy(2 * math.pi / theta, label=f"base {base:,.0f}")
+plt.axhline(131072, ls="--", color="k", label="128k tokens")
+plt.xlabel("dimension pair i"); plt.ylabel("wavelength (tokens)"); plt.legend(); plt.tight_layout(); plt.show()
+```
+
+::: lecture
+A pair whose wavelength is shorter than the context makes several full turns over it, and cannot distinguish two positions one wavelength apart: only the slow pairs can encode coarse positions over a long context. With base 10,000 and heads of dimension 128, the longest wavelength is about 54,000 tokens, shorter than a context of 128k tokens. Raising the base stretches all the wavelengths except that of the first pair, whose frequency is always 1. To extend the context of a model that is already trained, position interpolation (Chen et al., 2023) divides all the positions by a constant, and YaRN (Peng et al., 2023) interpolates the low frequencies but leaves the high ones unchanged; both are followed by a short fine-tuning on long texts.
+:::
+
+::: {.lecture .notebook}
+## Lab: positions {#lab-positions .lab}
+
+### Sinusoidal embeddings
+
+Attention is permutation-invariant: without positional information, "the cat ate the mouse" and "the mouse ate the cat" give the same outputs. The 2017 Transformer adds a vector of sines and cosines of geometrically spaced frequencies to each embedding. We reuse the function `sinusoidal` of the slides and look at the dot products between position vectors.
+
+```{python}
+pe = sinusoidal(128, 64)
+fig, axes = plt.subplots(1, 2, figsize=(10, 2.8))
+axes[0].imshow(pe.T, aspect="auto", cmap="RdBu"); axes[0].set_xlabel("position"); axes[0].set_ylabel("dimension"); axes[0].grid(False)
+axes[1].imshow(pe @ pe.T, cmap="viridis"); axes[1].set_title("dot products between positions"); axes[1].grid(False)
+plt.tight_layout(); plt.show()
+```
+
+The dot product between two position vectors depends only on their distance (the bands of the right plot): a hint that relative positions are what matter.
+
+### RoPE
+
+RoPE rotates each pair of dimensions of the queries and keys by an angle $m\,\theta_i$ proportional to the position $m$, with $\theta_i = b^{-2i/d}$. Since rotations compose, $\langle R_m q, R_n k\rangle = \langle q, R_{n-m} k\rangle$: the attention score depends only on $n - m$.
+
+There are two conventions for the pairs: **interleaved** pairs $(0, 1), (2, 3), \dots$ (the paper) and **split halves** $(i, i + d/2)$ (Llama, Qwen, Hugging Face). They differ by a fixed permutation of the dimensions, which trained weights absorb. The function `rope` below uses interleaved pairs; we also implement the split halves and check them, first against `rope`, then against Qwen's own code.
+
+```{python}
+def rope(x, positions, base=10000.0):                                          # interleaved pairs
+    d = x.shape[-1]
+    theta = base ** (-torch.arange(0, d // 2).float() * 2 / d)                   # (d/2,)
+    angles = positions[:, None].float() * theta                                  # (T, d/2)
+    cos, sin = torch.cos(angles), torch.sin(angles)
+    x1, x2 = x[..., 0::2], x[..., 1::2]
+    out = torch.empty_like(x)
+    out[..., 0::2], out[..., 1::2] = x1 * cos - x2 * sin, x1 * sin + x2 * cos
+    return out
+
+
+def rope_angles(positions, d, base):
+    theta = base ** (-torch.arange(0, d // 2, dtype=torch.float32, device=positions.device) * 2 / d)
+    return positions[:, None].float() * theta                                  # (T, d/2)
+
+
+def rope_half(x, positions, base=10000.0):
+    angles = rope_angles(positions, x.shape[-1], base)
+    cos, sin = torch.cos(angles).repeat(1, 2), torch.sin(angles).repeat(1, 2)   # (T, d)
+    x1, x2 = x[..., : x.shape[-1] // 2], x[..., x.shape[-1] // 2:]
+    return x * cos + torch.cat([-x2, x1], dim=-1) * sin
+
+
+torch.manual_seed(0)
+q, k = torch.randn(64), torch.randn(64)
+score = lambda m, n: (rope(q[None], torch.tensor([m])) @ rope(k[None], torch.tensor([n])).T).item()
+for m, n in [(5, 3), (105, 103), (1005, 1003), (5, 30)]:
+    print(f"positions ({m:4}, {n:4}), distance {m - n:4}: score {score(m, n):8.4f}")
+
+# the two conventions differ by a permutation of dimensions
+perm = torch.cat([torch.arange(0, 64, 2), torch.arange(1, 64, 2)])           # interleaved -> halves
+positions = torch.arange(10)
+x = torch.randn(10, 64)
+print(f"\ninterleaved versus split halves (after permutation): max difference "
+      f"{(rope(x, positions)[:, perm] - rope_half(x[:, perm], positions)).abs().max():.1e}")
+```
+
+```{python}
+from transformers.models.qwen2.modeling_qwen2 import apply_rotary_pos_emb
+
+T_test = 12
+position_ids = torch.arange(T_test, device=DEVICE)[None]
+qh = torch.randn(1, cfg.num_attention_heads, T_test, HEAD_DIM, device=DEVICE)
+kh = torch.randn(1, cfg.num_key_value_heads, T_test, HEAD_DIM, device=DEVICE)
+with torch.no_grad():
+    cos, sin = model.model.rotary_emb(qh, position_ids)
+    q_hf, k_hf = apply_rotary_pos_emb(qh, kh, cos, sin)
+q_ours = rope_half(qh, position_ids[0], base=ROPE_BASE)
+print(f"our rope_half versus Qwen's rotary embedding: max difference {(q_ours - q_hf).abs().max():.1e}")
+```
+
+### The RoPE base and long contexts
+
+Dimension pair $i$ rotates with wavelength $2\pi / \theta_i = 2\pi\, b^{2i/d}$ tokens. Fast pairs (small $i$) encode fine local order; slow pairs encode coarse position. A pair whose wavelength is shorter than the context **wraps around**: positions one wavelength apart look the same to it. We compare base 10,000 (Llama 2), 500,000 (Llama 3) and 1,000,000 (Qwen2.5), with head dimension 128.
+
+```{python}
+d = 128
+i = torch.arange(d // 2)
+fig, axes = plt.subplots(1, 2, figsize=(10, 3))
+for base in [1e4, 5e5, 1e6]:
+    wavelength = 2 * math.pi * base ** (2 * i / d)
+    axes[0].semilogy(i, wavelength, label=f"base {base:,.0f}")
+axes[0].axhline(131072, ls="--", color="k", label="128k tokens")
+axes[0].set_xlabel("dimension pair i"); axes[0].set_ylabel("wavelength (tokens)"); axes[0].legend(fontsize=8)
+
+pos = torch.tensor([1000, 100_000])
+for base in [1e4, 5e5]:
+    turns = rope_angles(pos, d, base) / (2 * math.pi)                      # number of full turns
+    axes[1].semilogy(i, turns[0], label=f"base {base:,.0f}, position 1,000")
+    axes[1].semilogy(i, turns[1], "--", label=f"base {base:,.0f}, position 100,000")
+axes[1].axhline(1, color="k", lw=0.8)
+axes[1].set_xlabel("dimension pair i"); axes[1].set_ylabel("number of full turns"); axes[1].legend(fontsize=7)
+plt.tight_layout(); plt.show()
+
+rows = []
+for base in [1e4, 5e5, 1e6]:
+    wavelength = 2 * math.pi * base ** (2 * i / d)
+    rows.append({"base": f"{base:,.0f}", "slowest wavelength (tokens)": f"{wavelength[-1]:,.0f}",
+                 "pairs that do not wrap within 128k tokens": int((wavelength > 131072).sum())})
+print(pd.DataFrame(rows).set_index("base").to_string())
+```
+
+With base 10,000, the slowest pair completes a full turn every 54k tokens: at position 100,000 every pair has wrapped at least once, so no dimension can tell position 100,000 from position 46,000. With base 500,000, the slowest dimensions turn by less than one revolution even at position 100,000: they still encode coarse position unambiguously. The fast pairs are unchanged (they wrap anyway and encode local order). Raising the base gives long contexts more non-wrapping dimensions; YaRN instead rescales the frequencies of an already trained model.
+
+A last property: averaged over random directions, RoPE makes attention scores **decay** with distance (Su et al., 2021). For $q = k$, the score is $\sum_i \|q_i\|^2 \cos((n - m)\theta_i)$:
+
+```{python}
+dist = torch.unique(torch.logspace(0, 5, 400).long())
+plt.figure(figsize=(6.5, 3))
+for base in [1e4, 5e5]:
+    theta = base ** (-torch.arange(0, 64).float() * 2 / 128)
+    plt.semilogx(dist, torch.cos(dist[:, None].float() * theta).mean(-1), label=f"base {base:,.0f}")
+plt.xlabel("distance n - m"); plt.ylabel("score (q = k, normalized)"); plt.legend()
+plt.title("Long-term decay of RoPE scores"); plt.tight_layout(); plt.show()
+```
+:::
+
+## Interview: implementing RoPE {.interview}
+<!-- type: interview -->
+
+Why does RoPE rotate the queries and the keys, and neither the values nor the token embeddings?
+
+You implement RoPE, check that the score only depends on $n - m$, and load Meta's original Llama checkpoint: the model outputs garbage. What is the likely bug, and how do you fix it without retraining?
+
+::: answer
+**Why queries and keys.** Positions should only influence *which* tokens a query attends to, that is, the scores. Rotating the query at position $m$ and the key at position $n$ gives $\langle R_m q, R_n k \rangle = q^\top R_{n-m} k$: the score depends on the relative position only, and the norms of $q$ and $k$ are unchanged since rotations are isometries. Rotating the values would make the output depend on the absolute positions of the keys, $\sum_n a_{mn} R_n v_n$, and would mix vectors expressed in different rotated frames, which later layers would then have to undo. Adding a positional vector to the embeddings, as in 2017, gives a score $(x_m + p_m)^\top W_Q^\top W_K (x_n + p_n)$ with four terms, content and position mixed, which is relative only approximately; moreover, the positional signal must be carried by the residual stream through all the layers, where it uses dimensions and gets diluted, while RoPE reinjects it in the attention of every layer at no cost in parameters. RoPE is also compatible with the KV cache: a key is rotated once, by its absolute position, when it enters the cache, and never changes after.
+
+**The likely bug: the pairing convention.** RoPE rotates pairs of coordinates, and there are two conventions for the pairs: interleaved pairs $(0, 1), (2, 3), \dots$, as in the paper and in Meta's original code, which views consecutive coordinates as complex numbers, or split halves $(i, i + d/2)$, as in GPT-NeoX and Hugging Face (`rotate_half`). Both satisfy the relative-position property, which is why the unit test passes. But the weights $W_Q, W_K$ of a trained model were learned with one convention: with the other one, the model rotates the wrong pairs of coordinates by the wrong frequencies, and the attention patterns are destroyed.
+
+**The fix.** The two conventions differ by a fixed permutation $\Pi$ of the coordinates of each head (the lab checks this). Permuting the rows of $W_Q$ and $W_K$ head by head, $W_Q \leftarrow \Pi W_Q$ and $W_K \leftarrow \Pi W_K$, makes the split-halves code compute exactly what the interleaved code computed on the original weights. The values and $W_O$ do not change, since a dot product is invariant under a common permutation of its two arguments, $(\Pi q)^\top (\Pi k) = q^\top k$. This is what the conversion script of Hugging Face does when it imports Meta's checkpoints. The lesson for testing is that a property such as relative invariance is satisfied by many wrong implementations: the reliable test is to compare the logits with those of the reference implementation, as the lab does with Qwen.
+
+**Other classic RoPE bugs.**
+
+- **The base.** Llama 2 uses 10,000, Llama 3 500,000 and Qwen2.5 1,000,000; a wrong base gives a model that works on short texts and degrades on long ones.
+- **Positions during generation.** With a KV cache, the new token must be rotated by its true position $t$, not by 0; and with left padding in a batch, the positions must start at the first real token of each sequence, not at the first padding token.
+- **Precision.** In bfloat16, which has 8 significant bits, the numbers between 2,048 and 4,096 are spaced by 16: an angle $m \theta_0 = m$ at position $m = 3{,}000$ is rounded to a multiple of 16 radians, which is meaningless. The angles, their sines and their cosines must be computed in float32, which is what the reference implementations enforce.
+- **Partial rotary.** Some models rotate only a fraction of the dimensions of each head (GPT-J rotates 64 of its 256), and the rest must be passed through unchanged.
+:::

@@ -1,0 +1,295 @@
+# 6. Attention Variants and FlashAttention {#6-attention requires="1 2.3 2.5"}
+<!-- type: content -->
+
+Per token and per layer, with context length $C$ and width $D$:
+
+- **Attention**: $8D^2$ FLOPs for the projections, plus $4CD$ for the scores and the weighted sum.
+- **MLP**: $16D^2$ FLOPs.
+
+. . .
+
+Attention dominates once $C > 2D$: for $D = 4096$, beyond 8k tokens.
+
+::: lecture
+The count uses 2 FLOPs per multiply-add. The four projections $W_Q, W_K, W_V, W_O$ are $D \times D$ matrices, hence $4 \cdot 2D^2 = 8D^2$. The scores of one query against $C$ keys cost $2CD$, and the weighted sum of $C$ values another $2CD$. The MLP has two matrices of size $D \times 4D$, hence $2 \cdot 2 \cdot 4D^2 = 16D^2$. The ratio of the two costs is $(8D^2 + 4CD) / 16D^2 = \frac{1}{2} + \frac{C}{4D}$, which exceeds 1 when $C > 2D$.
+:::
+
+## Attention versus MLP cost
+<!-- type: example -->
+
+```{python}
+#| eval: true
+C = torch.arange(1, 40000)
+plt.figure(figsize=(7, 3))
+for D in [768, 2048, 4096]:
+    plt.plot(C, (8 * D**2 + 4 * C * D) / (16 * D**2), label=f"D = {D} (crossover at C = {2 * D})")
+plt.axhline(1, color="k", ls="--")
+plt.xlabel("context length C"); plt.ylabel("attention / MLP cost"); plt.legend(); plt.tight_layout(); plt.show()
+```
+
+## Sharing keys and values
+<!-- type: content -->
+
+| Variant | Key idea | Used in |
+|---|---|---|
+| MHA | one $K, V$ per head | GPT-3 |
+| MQA | one $K, V$ for all heads | PaLM |
+| GQA | one $K, V$ per group | Llama 3, Qwen |
+| MLA | $K, V$ in a small latent | DeepSeek-V3 |
+
+Fewer key/value heads: a smaller **KV cache** (Part 1).
+
+::: lecture
+In multi-head attention, each head has its own keys and values, and the KV cache stores all of them for every past token. Multi-query attention (Shazeer, 2019) shares a single key head and a single value head among all the query heads: it divides the cache by the number of heads, at some cost in quality. Grouped-query attention (Ainslie et al., 2023) is the compromise: the query heads are split into groups, and each group shares one key head and one value head. Multi-head latent attention, introduced with DeepSeek-V2 (2024), compresses the keys and values of each token into one small latent vector, which is what the cache stores, and from which the keys and values of all heads are recomputed.
+:::
+
+## Interview: multi-head latent attention {.interview}
+<!-- type: interview -->
+
+DeepSeek-V3 caches, per token and per layer, a single latent $c$ of dimension 512, from which the keys and values of its 128 heads are computed: $k^h = W_{UK}^h c$, $v^h = W_{UV}^h c$. How does it avoid recomputing the keys and values of all past tokens at each decoding step?
+
+Why does MLA need a separate part for RoPE?
+
+::: answer
+**The cache.** With 128 heads of dimension 128, multi-head attention would cache $2 \times 128 \times 128 = 32{,}768$ numbers per token and per layer. Llama 3 70B, with GQA and 8 key-value heads, caches $2 \times 8 \times 128 = 2{,}048$. MLA caches the latent $c$ (512 numbers) plus a shared RoPE key (64 numbers), 576 in total: 57 times less than multi-head attention, and less than GQA. Over 61 layers and 128k tokens in bfloat16, this is about 9 GB.
+
+**Absorbing the up-projections.** Ignore positions for a moment. The score of head $h$ between the new token $t$ and a past token $s$ is
+$$q_t^{h\top} k_s^h = q_t^{h\top} W_{UK}^h c_s = \big(W_{UK}^{h\top} q_t^h\big)^\top c_s.$$
+The matrix $W_{UK}^h$ can therefore be moved to the query side: at each step, the new query is mapped once into the latent space, $\tilde{q}_t^h = W_{UK}^{h\top} q_t^h \in \mathbb{R}^{512}$, and compared directly with the cached latents. Since $W_{UK}^h$ is fixed, it can even be multiplied into the query projection once and for all. The same holds for the values: $\sum_s a_{ts} W_{UV}^h c_s = W_{UV}^h \big(\sum_s a_{ts} c_s\big)$, so the weighted sum is computed in the latent space and up-projected once, and $W_{UV}^h$ can be merged into the output projection $W_O$. No key or value of a past token is ever recomputed.
+
+**What decoding then looks like.** After absorption, MLA is multi-query attention with 128 query heads and a single shared key-value head of dimension 576 for the keys and 512 for the values. Each head now performs more arithmetic per cached token than in multi-head attention (dimension 576 instead of 128), but all 128 heads read the *same* cached vector. Since decoding is memory-bound (each new token reads all the weights and the cache from memory, for little computation), trading more FLOPs for 57 times less memory traffic is an excellent deal: the arithmetic intensity of attention rises by two orders of magnitude. During training and prefill, which are compute-bound, the explicit form, with materialized keys and values, can be cheaper, and implementations choose the form according to the phase.
+
+**Why RoPE breaks the trick.** With RoPE, the score becomes
+$$\big(R_t q_t^h\big)^\top \big(R_s W_{UK}^h c_s\big) = q_t^{h\top} R_{s-t}\, W_{UK}^h c_s,$$
+and a matrix that depends on the positions now sits between the query and $W_{UK}^h$: it cannot be absorbed into a fixed projection, and the keys of all past tokens would have to be recomputed at every step. MLA therefore splits each query and key in two parts. The content part is position-free and goes through the latent as above; the positional part is a small key $k_s^R$ of dimension 64, computed directly from the token, rotated by RoPE, shared by all heads and cached, and each head has a matching rotated query part. The score is the sum $q_C^{h\top} k_C^h + q_R^{h\top} k_s^R$, which is why the cache holds $512 + 64$ numbers.
+
+**Discussion.** MLA is a low-rank factorization of the key and value projections of all heads together: the 32,768 numbers of a token's keys and values are forced into a subspace of dimension 512. GQA and MQA are constrained factorizations of the same kind, which share whole heads; the learned latent is more flexible, and DeepSeek-V2 (DeepSeek-AI, 2024) reports better quality than multi-head attention with a much smaller cache, while GQA and MQA usually lose a little. The price is complexity: the decoupled RoPE, specialized kernels, and the fact that context extension methods for RoPE (Part 1, question on long contexts) only act on the 64 positional dimensions.
+:::
+
+## Local and global attention
+<!-- type: content -->
+
+**Sliding-window attention**: each token only attends to the previous $w$ tokens. The cost per token is $O(w)$ instead of $O(C)$, and information still travels $w$ tokens per layer.
+
+. . .
+
+Modern models **alternate**:
+
+- Mistral 7B (2023): window of 4,096 in every layer;
+- Gemma 3 (2025): 5 local layers (window 1,024) for 1 global layer;
+- gpt-oss (2025): local (window 128) and global layers in alternation.
+
+::: lecture
+With a window of $w$ tokens and $L$ layers, information can travel up to $L \times w$ positions back, since each layer moves it by at most $w$ positions: Mistral 7B, with 32 layers and a window of 4,096, has a theoretical span of about 131k tokens (Jiang et al., 2023). Interleaving a few global layers guarantees that any token of the context can still be retrieved exactly. The KV cache of a local layer only holds the last $w$ tokens, which is where most of the memory saving comes from.
+:::
+
+## FlashAttention
+<!-- type: content -->
+
+Standard attention is **memory-bound**: the $C \times C$ score matrix is written to and read from slow GPU memory (HBM).
+
+. . .
+
+**FlashAttention** (Dao et al., 2022; v2 2023, v3 2024) computes attention by **tiles** that fit in fast on-chip memory (SRAM), and never materializes the full matrix. The result is **exact**, and 2 to 4 times faster.
+
+::: lecture
+A GPU has a large but comparatively slow memory (HBM, tens of gigabytes) and, in each of its streaming multiprocessors, a small and fast memory (SRAM, a few hundred kilobytes). Standard attention writes the $C \times C$ matrix of scores to HBM, reads it back to compute the softmax, writes the probabilities, and reads them again for the product with the values. For long contexts, these memory transfers take more time than the arithmetic. FlashAttention loads blocks of queries, keys and values into SRAM, computes the scores of the block and updates the output directly, so that the score matrix is never stored. In the backward pass, it recomputes the scores instead of reading them from memory, which costs extra FLOPs but saves memory traffic. The memory used by attention becomes linear in $C$ instead of quadratic.
+:::
+
+## The online softmax
+<!-- type: content -->
+
+How can we compute a softmax block by block, without seeing all the scores first? Keep a running maximum $m$ and a running normalizer $\ell$; when a new block of scores $s_j$ arrives:
+$$m' = \max(m, \max_j s_j), \qquad \ell' = e^{m - m'}\,\ell + \sum_j e^{s_j - m'}$$
+
+The partial output is rescaled by the same factor $e^{m - m'}$.
+
+::: lecture
+The trick is due to Milakov and Gimelshein (2018). For numerical stability, a softmax is always computed with the maximum subtracted: $\mathrm{softmax}(s)_j = e^{s_j - m} / \sum_i e^{s_i - m}$ with $m = \max_i s_i$. When a new block raises the maximum from $m$ to $m'$, every term accumulated so far was computed with the old maximum, and multiplying it by $e^{m - m'}$ converts it to the new one. The same factor applies to the normalizer $\ell$ and to the partial weighted sum of the values, so that the final division of the weighted sum by $\ell$ gives the exact result.
+:::
+
+## Interview: why is FlashAttention fast? {.interview}
+<!-- type: interview -->
+
+FlashAttention does *more* arithmetic than standard attention (its backward pass recomputes the attention matrix), yet it is exact and several times faster. Explain, with an estimate for 8,192 tokens.
+
+How would you adapt it to decoding, with a single query per sequence?
+
+::: answer
+**Where the time goes in standard attention.** Take one head of dimension $d = 128$ and $N = 8{,}192$ tokens. The score matrix $S = QK^\top$ has $N^2 = 6.7 \times 10^7$ entries, 134 MB in bfloat16. Standard attention writes $S$ to the GPU's main memory (HBM), reads it back for the softmax, writes the probabilities $P$, and reads them again for the product $PV$: about 540 MB of traffic, not counting the separate kernels for the scaling, the mask and the dropout, each of which reads and writes the whole matrix once more. The two matrix products cost $4N^2 d = 3.4 \times 10^{10}$ FLOPs. On an H100 (about $10^{15}$ FLOP/s and $3.35 \times 10^{12}$ bytes/s), the arithmetic takes about 34 µs and the memory traffic about 160 µs: standard attention is memory-bound, and the softmax in the middle performs only a few FLOPs per byte it moves.
+
+**What FlashAttention changes.** A single fused kernel loads a block of queries into the fast on-chip memory (SRAM), streams the blocks of keys and values through it, and maintains for each query the running maximum $m$, the running normalizer $\ell$ and the unnormalized output, rescaled by $e^{m_{\text{old}} - m_{\text{new}}}$ whenever the maximum increases (the online softmax of the previous slides). Only the output, $N \times d$, and one log-sum-exp per query, $N$ numbers, are written to HBM. Dao et al. (2022) show that the number of HBM accesses drops from $\Theta(Nd + N^2)$ to $\Theta(N^2 d^2 / M)$, where $M$ is the size of the SRAM, and that no exact algorithm can do asymptotically better over a range of SRAM sizes. Since $d^2$ is several times smaller than $M$, the traffic drops by a large factor, and the kernel becomes limited by the matrix units rather than by memory.
+
+**The backward pass.** The gradient needs $P$. Storing it for every head and layer is out of the question: for 32 heads and 32 layers at $N = 8{,}192$, it would take $134 \text{ MB} \times 1{,}024 \approx 137$ GB per sequence. FlashAttention recomputes $S$ and $P$ block by block from $Q$, $K$ and the stored log-sum-exp. This is gradient checkpointing at the scale of one kernel: extra FLOPs, which are cheap, in exchange for memory traffic, which is expensive. The memory of attention becomes linear in $N$, which is what makes long-context training possible at all.
+
+**Exact, but not bitwise identical.** The online softmax computes the same function as the standard softmax; only the order of the floating-point operations changes, so the results differ at the level of rounding errors, as with any change of kernel. This is unlike sparse, low-rank or linear attention, which change the model: a model trained with FlashAttention can be run with any other exact implementation. The cost remains quadratic in compute: FlashAttention removes the memory wall, not the $O(N^2)$ FLOPs (see the long-context question of Part 1).
+
+**The combination rule, and decoding.** Two partial results over disjoint sets of keys, $(m_a, \ell_a, o_a)$ and $(m_b, \ell_b, o_b)$ with normalized outputs $o$, merge exactly:
+$$m = \max(m_a, m_b), \quad \ell = e^{m_a - m}\ell_a + e^{m_b - m}\ell_b, \quad o = \frac{e^{m_a - m}\ell_a\, o_a + e^{m_b - m}\ell_b\, o_b}{\ell}.$$
+This rule is associative, so the keys can be split among workers in any way. FlashAttention parallelizes over batch, heads and blocks of queries; at decoding time there is one query per sequence and per head, so with a batch of one and 32 heads, only 32 blocks of work exist for the 132 multiprocessors of an H100, and most of the GPU idles. Flash-Decoding, proposed in 2023 by Dao and colleagues, splits the KV cache into chunks processed in parallel, each producing a partial $(m, \ell, o)$, and merges them with the rule above. Decoding attention is then limited by the time to read the cache, as it should be.
+
+**Versions.** FlashAttention-2 (Dao, 2023) reduces the non-matrix operations and partitions the work better between and within the multiprocessors; FlashAttention-3 (Shah et al., 2024) uses the asynchronous units of the H100 to overlap data movement, matrix products and softmax, and supports FP8.
+:::
+
+::: {.lecture .notebook}
+## Lab: attention {#lab-attention .lab}
+
+### Grouped-query attention
+
+With $H$ query heads and $G$ key/value heads, each group of $H/G$ query heads shares one key and one value head. The KV cache shrinks by $H/G$, at almost no quality cost. Qwen2.5-0.5B: 14 query heads, 2 key/value heads. This version computes the keys and the values with a single projection.
+
+```{python}
+class GroupedQueryAttention(nn.Module):
+    def __init__(self, d, n_heads, n_kv_heads):
+        super().__init__()
+        self.h, self.g, self.hd = n_heads, n_kv_heads, d // n_heads
+        self.q = nn.Linear(d, n_heads * self.hd, bias=False)
+        self.kv = nn.Linear(d, 2 * n_kv_heads * self.hd, bias=False)
+        self.o = nn.Linear(n_heads * self.hd, d, bias=False)
+
+    def forward(self, x):
+        B, T, _ = x.shape
+        q = self.q(x).view(B, T, self.h, self.hd).transpose(1, 2)
+        k, v = self.kv(x).view(B, T, 2, self.g, self.hd).permute(2, 0, 3, 1, 4)
+        k, v = k.repeat_interleave(self.h // self.g, dim=1), v.repeat_interleave(self.h // self.g, dim=1)
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        return self.o(out.transpose(1, 2).reshape(B, T, -1))
+
+
+d, H = cfg.hidden_size, cfg.num_attention_heads
+rows = []
+for name, G in [("MHA", H), ("GQA (Qwen2.5-0.5B)", cfg.num_key_value_heads), ("MQA", 1)]:
+    att = GroupedQueryAttention(d, H, G)
+    assert att(torch.randn(2, 16, d)).shape == (2, 16, d)
+    kv_bytes = 2 * G * (d // H) * 2 * cfg.num_hidden_layers            # K and V, bf16, all layers
+    rows.append({"variant": name, "KV heads": G, "attention parameters": sum(p.numel() for p in att.parameters()),
+                 "KV cache per token (KB, 24 layers, bf16)": kv_bytes / 1024})
+print(pd.DataFrame(rows).set_index("variant").to_string())
+```
+
+### Local and global attention
+
+A sliding window restricts each token to the last $w$ tokens: cost $O(Cw)$ instead of $O(C^2)$, and a KV cache of size $w$. Gemma 3 and gpt-oss alternate local and global layers; information still travels further than $w$ through the stack of layers.
+
+```{python}
+def causal_mask(T):
+    return torch.tril(torch.ones(T, T, dtype=torch.bool))
+
+
+def sliding_window_mask(T, w):
+    i, j = torch.arange(T)[:, None], torch.arange(T)[None]
+    return (j <= i) & (j > i - w)
+
+
+fig, axes = plt.subplots(1, 2, figsize=(7, 3))
+for ax, (title, mask) in zip(axes, [("causal (global)", causal_mask(16)), ("sliding window, w = 4", sliding_window_mask(16, 4))]):
+    ax.imshow(mask, cmap="Blues"); ax.set_title(title); ax.set_xlabel("key"); ax.set_ylabel("query"); ax.grid(False)
+plt.tight_layout(); plt.show()
+```
+
+### FlashAttention: the online softmax
+
+Naive attention materializes the $T \times T$ score matrix in slow GPU memory. FlashAttention processes keys in blocks and never stores the full matrix. The trick is the **online softmax**: keep, for each query, the running maximum $m$, the running sum of exponentials $\ell$ and the running weighted sum of values; when a new block raises the maximum, rescale the old sums by $e^{m_{\text{old}} - m_{\text{new}}}$. The result is exact. We process all the queries at once, with the causal mask.
+
+```{python}
+def naive_attention(q, k, v):
+    T = q.shape[-2]
+    scores = q @ k.transpose(-2, -1) / math.sqrt(q.shape[-1])
+    scores = scores.masked_fill(~causal_mask(T).to(q.device), float("-inf"))
+    return scores.softmax(-1) @ v
+
+
+def flash_attention(q, k, v, block=64):
+    # Causal attention, one block of keys at a time; never stores the T x T matrix.
+    T, d = q.shape[-2], q.shape[-1]
+    m = torch.full(q.shape[:-1] + (1,), float("-inf"), device=q.device)   # running max
+    l = torch.zeros_like(m)                                                # running sum of exp
+    acc = torch.zeros_like(q)                                              # running weighted sum of values
+    rows = torch.arange(T, device=q.device)[:, None]
+    for j in range(0, T, block):
+        s = q @ k[..., j:j + block, :].transpose(-2, -1) / math.sqrt(d)
+        s = s.masked_fill(torch.arange(j, j + s.shape[-1], device=q.device)[None] > rows, float("-inf"))
+        m_new = torch.maximum(m, s.amax(-1, keepdim=True))
+        p = torch.exp(s - m_new)
+        scale = torch.exp(m - m_new)                                       # rescale the old sums
+        l = l * scale + p.sum(-1, keepdim=True)
+        acc = acc * scale + p @ v[..., j:j + block, :]
+        m = m_new
+    return acc / l
+
+
+q, k, v = (torch.randn(2, 4, 512, 64, device=DEVICE) for _ in range(3))
+reference = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+print(f"naive versus PyTorch SDPA:  max difference {(naive_attention(q, k, v) - reference).abs().max():.1e}")
+print(f"online softmax versus SDPA: max difference {(flash_attention(q, k, v) - reference).abs().max():.1e}")
+```
+
+Our Python loop is not fast: the speed of FlashAttention comes from running this algorithm inside one GPU kernel, with the blocks in fast on-chip memory. PyTorch's `scaled_dot_product_attention` dispatches to such kernels when available. Timings on this machine:
+
+```{python}
+def time_fn(f, repeats=5):
+    f(); sync()
+    t0 = time.perf_counter()
+    for _ in range(repeats):
+        f()
+    sync()
+    return (time.perf_counter() - t0) / repeats * 1000
+
+
+rows = []
+for T in [256, 512, 1024, 2048]:
+    q, k, v = (torch.randn(1, 8, T, 64, device=DEVICE) for _ in range(3))
+    rows.append({"T": T, "naive (ms)": time_fn(lambda: naive_attention(q, k, v)),
+                 "SDPA (ms)": time_fn(lambda: F.scaled_dot_product_attention(q, k, v, is_causal=True)),
+                 "score matrix (MB)": 8 * T * T * 4 / 2**20})
+print(pd.DataFrame(rows).set_index("T").round(1).to_string())
+```
+
+Both versions grow quadratically with $T$, and the score matrix alone reaches 128 MB at 2,048 tokens for a single layer and batch element (and 2 GB at 8,192 tokens). On Apple Silicon, PyTorch has no fused FlashAttention kernel, so beyond a few hundred tokens SDPA is no faster than the naive code; on NVIDIA GPUs it dispatches to FlashAttention, which is several times faster and needs memory linear in $T$.
+
+### The full model, from scratch
+
+We now have every piece. One Qwen2.5 decoder layer is: RMSNorm, attention with RoPE and GQA, residual addition, RMSNorm, SwiGLU, residual addition. We implement it with explicit tensor operations, reading only the weights from the Hugging Face model, and run all 24 layers, the final norm and the (tied) output embedding.
+
+```{python}
+def decoder_layer(layer, h):
+    B, T, _ = h.shape
+    a, m = layer.self_attn, layer.mlp
+    positions = torch.arange(T, device=h.device)
+
+    x = rms_norm(h, layer.input_layernorm.weight, cfg.rms_norm_eps)
+    q = a.q_proj(x).view(B, T, -1, HEAD_DIM).transpose(1, 2)                  # (B, 14, T, 64)
+    k = a.k_proj(x).view(B, T, -1, HEAD_DIM).transpose(1, 2)                  # (B, 2, T, 64)
+    v = a.v_proj(x).view(B, T, -1, HEAD_DIM).transpose(1, 2)
+    q, k = rope_half(q, positions, ROPE_BASE), rope_half(k, positions, ROPE_BASE)
+    group = cfg.num_attention_heads // cfg.num_key_value_heads
+    k, v = k.repeat_interleave(group, dim=1), v.repeat_interleave(group, dim=1)  # GQA
+    scores = q @ k.transpose(-2, -1) / math.sqrt(HEAD_DIM)
+    scores = scores.masked_fill(~causal_mask(T).to(h.device), float("-inf"))
+    attn = (scores.softmax(-1) @ v).transpose(1, 2).reshape(B, T, -1)
+    h = h + a.o_proj(attn)                                                     # residual
+
+    x = rms_norm(h, layer.post_attention_layernorm.weight, cfg.rms_norm_eps)
+    return h + m.down_proj(F.silu(m.gate_proj(x)) * m.up_proj(x))             # SwiGLU, residual
+
+
+@torch.no_grad()
+def forward_from_scratch(ids):
+    h = model.model.embed_tokens.weight[ids]                                   # embedding lookup
+    for layer in model.model.layers:
+        h = decoder_layer(layer, h)
+    h = rms_norm(h, model.model.norm.weight, cfg.rms_norm_eps)
+    return h @ model.model.embed_tokens.weight.T                               # tied output embedding
+
+
+ids = tok("Le petit chat est sur le", return_tensors="pt").input_ids.to(DEVICE)
+with torch.no_grad():
+    logits_hf = model(ids).logits
+logits_ours = forward_from_scratch(ids)
+print(f"logits, ours versus Hugging Face: max difference {(logits_ours - logits_hf).abs().max():.1e} "
+      f"(logits range from {logits_hf.min():.0f} to {logits_hf.max():.0f})")
+top = logits_ours[0, -1].softmax(-1).topk(5)
+print("next token after 'Le petit chat est sur le':",
+      [(tok.decode(int(t)), round(p.item(), 3)) for p, t in zip(top.values, top.indices)])
+```
+:::

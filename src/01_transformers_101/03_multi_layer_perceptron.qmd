@@ -1,0 +1,364 @@
+# 3. Multi-Layer Perceptron (MLP) {#3-MLP requires="1.0 1.2"}
+<!-- type: content -->
+
+An MLP is a simple feedforward neural network, consisting of a sequence of layers.
+
+![](figs/mlp_structure.svg){width=60% fig-align="center"}
+
+## Neurons and layers
+<!-- type: content -->
+
+Each layer consists of a set of neurons, where:
+
+* Each neuron receives inputs of all the neurons from the previous layer, and computes a weighted sum of its inputs.
+* Each neuron then applies a non-linear activation function, and produces an output.
+
+::: lecture
+In matrix form, a layer with input $x \in \mathbb{R}^{n}$ and $m$ neurons computes $h = \sigma(Wx + b)$, where $W \in \mathbb{R}^{m \times n}$ holds the weights of the neurons (one row each), $b \in \mathbb{R}^m$ their biases, and $\sigma$ is the activation function, applied to each coordinate. The non-linearity is essential: without it, a stack of layers is a product of matrices, hence a single linear map.
+:::
+
+## Activation functions
+<!-- type: content -->
+
+The classical activation function is ReLU:
+$$\text{ReLU}(x) = \max(0, x) \qquad \text{(Rectified Linear Unit)}$$
+
+**Active** neuron: output $> 0$. **Inactive** neuron: output $= 0$.
+
+![](figs/relu_example.svg){width=95% fig-align="center"}
+
+::: lecture
+GPT-2, and the models of the lab, use GELU, a smooth version of ReLU that lets small negative values through. Modern models use gated variants such as SwiGLU (Part 2). The choice matters less than the presence of a non-linearity.
+:::
+
+## Logits
+<!-- type: content -->
+
+The output of the MLP is a vector of **logits**, which are unnormalized scores for each token in the vocabulary.
+
+<br>
+
+We apply a softmax function to the logits to get a **probability distribution over the vocabulary**, which we can sample from to generate the next token:
+
+$$\text{softmax}(\alpha)_{i,j} = \frac{\exp(\alpha_{i,j})}{\sum_{j'} \exp(\alpha_{i,j'})}$$
+
+::: lecture
+For a single vector of logits $z \in \mathbb{R}^V$, the softmax is $\text{softmax}(z)_i = \exp(z_i) / \sum_j \exp(z_j)$: the exponential makes every score positive, and the division makes them sum to one. Adding the same constant to all logits does not change the result, so only their differences matter. The training loss of Section 0 is computed directly from the logits: for a target token $y$, it is $-\log \text{softmax}(z)_y$, which `F.cross_entropy` computes in a numerically stable way.
+:::
+
+## Softmax on an example
+<!-- type: example -->
+
+![](figs/softmax_example.svg){fig-align="center"}
+
+- The order is kept, and large gaps are amplified: *Paris* gets 60%.
+- Every token gets a positive probability, even *banana*.
+
+## Illustration of an MLP
+<!-- type: content -->
+
+A full forward pass, with the same input and first layer as the ReLU example:
+
+![](figs/mlp_forward.svg){fig-align="center"}
+
+## An MLP language model
+<!-- type: example -->
+
+It concatenates the embeddings of the last $k$ tokens to predict the next one, in the style of Bengio et al. (2003):
+
+```python
+class MLPLanguageModel(nn.Module):
+    def __init__(self, vocab_size, d_model, hidden_dim, k=3):
+        super().__init__()
+        self.embed = nn.Embedding(vocab_size, d_model)
+        self.fc1   = nn.Linear(k * d_model, hidden_dim)
+        self.fc2   = nn.Linear(hidden_dim, vocab_size)
+
+    def forward(self, token_ids):
+        # token_ids : (batch, k), the last k tokens
+        x = self.embed(token_ids)  # (batch, k, d_model)
+        x = x.flatten(1)           # (batch, k * d_model)
+        x = F.relu(self.fc1(x))    # (batch, hidden_dim)
+        return self.fc2(x)         # (batch, vocab_size)
+```
+
+## An advanced question
+<!-- type: content -->
+
+What is the difference between `nn.Embedding` vs `nn.Linear`?
+
+. . .
+
+- `nn.Embedding` is a lookup table: given an index `i`, return the corresponding row.
+- `nn.Linear` is a matrix multiplication.
+
+::: lecture
+The two compute the same thing: `nn.Embedding(V, d_model)` applied to index `i` returns the row that `nn.Linear(V, d_model, bias=False)` would return on the one-hot vector of `i` (with the weight matrix transposed). The look-up is much cheaper, since it never builds the one-hot vector, and during training only the rows of the tokens present in the batch receive a gradient.
+:::
+
+::: slides
+---
+
+<!-- type: content -->
+
+![](figs/mlp_lm.svg){fig-align="center"}
+:::
+
+## The loss: cross-entropy
+<!-- type: content -->
+
+Cross-entropy between a target distribution $q$ and the prediction $p = \mathrm{softmax}(z)$:
+$$H(q, p) = -\sum_{i=1}^{V} q_i \log p_i$$
+
+. . .
+
+With a **single target** token $y$ ($q$ is one-hot on $y$):
+$$H(q, p) = -\log p_y$$
+
+::: lecture
+The name comes from information theory: $H(q, p)$ is the average number of nats needed to encode samples of $q$ with a code optimized for $p$. In training, each position gives a single target, the token that actually comes next, so $q$ is one-hot and the loss is $-\log p_y$: small when the model gives a high probability to the true token, and unbounded as $p_y$ goes to 0. Summed over the training data, these losses add up to minus the log-likelihood $\mathrm{LL}(\theta)$ of the data, as defined for perplexity: minimizing the cross-entropy is maximum likelihood estimation, and the perplexity is the exponential of the average loss.
+:::
+
+## Cross-entropy and KL divergence
+<!-- type: content -->
+
+After a given context, the training data contains several next tokens: their empirical distribution is $\hat q$. The average loss is
+$$\mathbb{E}_{y \sim \hat q}\big[-\log p_y\big] = H(\hat q, p) = H(\hat q) + \mathrm{KL}(\hat q \,\|\, p)$$
+
+. . .
+
+$H(\hat q)$ is fixed by the data: minimizing the loss = minimizing $\mathrm{KL}(\hat q \,\|\, p)$.
+
+The model learns the **distribution of the data**, not a single answer.
+
+::: lecture
+The Kullback-Leibler divergence $\mathrm{KL}(q \,\|\, p) = \sum_i q_i \log (q_i / p_i)$ measures how much is lost by encoding samples of $q$ with a code optimized for $p$ rather than for $q$ itself, whose cost is the entropy $H(q)$; this gives the decomposition $H(q, p) = H(q) + \mathrm{KL}(q \,\|\, p)$. The divergence is non-negative and vanishes only when $p = q$.
+
+For a single one-hot target, $H(q) = 0$ and the cross-entropy is exactly the divergence. The decomposition says more when we average: the same context, or similar ones, appears many times in the data, followed by different tokens, and the one-hot targets then form the empirical distribution $\hat q$ of the next token. The model cannot change $H(\hat q)$, the uncertainty that is in the data itself, so the best it can do is to predict $p = \hat q$. This is why a trained model gives calibrated probabilities that can be sampled, rather than only the most likely token.
+:::
+
+## Training an MLP
+<!-- type: content -->
+
+- **Forward pass**: compute the output, then the loss $\mathcal{L}$, layer by layer.
+- **Backward pass** (backpropagation): the gradient $\nabla_\theta \mathcal{L}$ for every parameter, from the output back to the input, by the chain rule.
+- **Update**: $\theta \leftarrow \theta - \eta\, \nabla_\theta \mathcal{L}$, on a mini-batch of examples.
+
+```python
+logits = model(x)                    # forward
+loss = F.cross_entropy(logits, y)
+loss.backward()                      # backward: fills p.grad
+optimizer.step()                     # update
+optimizer.zero_grad()
+```
+
+::: lecture
+The forward pass stores the intermediate activations of every layer, because the backward pass needs them. The backward pass applies the chain rule from the loss down to the input: each layer receives the gradient of the loss with respect to its output, computes the gradient with respect to its parameters, and passes the gradient with respect to its input to the layer below. PyTorch records the operations of the forward pass and runs this computation automatically when we call `loss.backward()`. The optimizer then moves each parameter against its gradient, with a learning rate $\eta$; in practice, Adam or AdamW rather than plain gradient descent (Part 4).
+:::
+
+## Interview: the gradient of the cross-entropy {.interview}
+<!-- type: interview -->
+
+Derive the gradient of $\mathcal{L} = -\log \mathrm{softmax}(z)_y$ with respect to the logits $z$.
+
+Why not train with the squared error between $\mathrm{softmax}(z)$ and the one-hot target? How do you compute $\mathcal{L}$ without overflow?
+
+::: answer
+**The gradient.** Write $p = \mathrm{softmax}(z)$ and expand the loss:
+$$\mathcal{L} = -z_y + \log \sum_{j} e^{z_j}, \qquad \frac{\partial \mathcal{L}}{\partial z_i} = -\mathbb{1}[i = y] + \frac{e^{z_i}}{\sum_j e^{z_j}} = p_i - \mathbb{1}[i = y].$$
+In vector form, $\nabla_z \mathcal{L} = p - e_y$: prediction minus target. Its coordinates lie between $-1$ and $1$, they sum to zero (adding a constant to all logits changes nothing), and the gradient is largest exactly when the model is confidently wrong: if $p_y \approx 0$, the coordinate of the right token is close to $-1$.
+
+**Why cross-entropy.** It is maximum likelihood: the model defines a distribution $P_\theta(y \mid x)$, and maximizing the log-likelihood of the data amounts to minimizing the average of $-\log P_\theta(y \mid x)$. It is a KL divergence: for a one-hot target $q = e_y$, $H(q, p) = H(q) + \mathrm{KL}(q \,\|\, p)$ with $H(q) = 0$. And it is a strictly proper scoring rule: if the true distribution of the next token is $q$, the expected loss $\mathbb{E}_{y \sim q}[-\log p_y]$ is minimized only by $p = q$, so a well-trained model outputs calibrated probabilities and not only a ranking. This is what makes sampling from the model meaningful.
+
+**Why not the squared error.** The gradient of $\|p - e_y\|^2$ with respect to $z$ goes through the Jacobian of the softmax:
+$$\nabla_z \|p - e_y\|^2 = 2\, J (p - e_y), \qquad J = \mathrm{diag}(p) - p p^\top.$$
+When the softmax saturates on a wrong token $k$, we have $p \approx e_k$ and $J \approx \mathrm{diag}(e_k) - e_k e_k^\top = 0$: a model that is confidently wrong receives almost no gradient. With the cross-entropy, the logarithm cancels the exponential of the softmax and this Jacobian disappears from the gradient.
+
+**Numerical stability.** Computing $e^{z_j}$ overflows for large logits (in float16, as soon as $z_j > 11$), and the logarithm of a probability that underflowed to 0 is $-\infty$. The log-sum-exp trick, with $m = \max_j z_j$,
+$$\log \sum_j e^{z_j} = m + \log \sum_j e^{z_j - m},$$
+only computes exponentials of non-positive numbers. `F.cross_entropy` takes the raw logits and does this internally. A classic bug is to apply a softmax before calling it: the model still trains, but on the wrong loss, and worse.
+
+**At the scale of an LLM.** Three further points come up in practice.
+
+- The logits form a tensor of shape (batch, length, $V$). For 8 sequences of 4,096 tokens and $V = 128{,}000$, it has $4.2 \times 10^9$ entries, about 17 GB in float32, more than the activations of many layers together. Fused kernels compute the loss and its gradient chunk by chunk without ever storing all the logits (Wijmans et al., 2024, *Cut Your Losses in Large-Vocabulary Language Models*).
+- The gradient $p - e_y$ is dense: every row of the output matrix receives a gradient at every position, which pushes down the logits of all wrong tokens in proportion to their probability. The input embedding, by contrast, only updates the rows of the tokens present in the batch (see the question on `nn.Embedding` below).
+- To keep the logits in a safe range when training in bfloat16, PaLM adds a small auxiliary loss $10^{-4} \cdot \big(\log \sum_j e^{z_j}\big)^2$, the z-loss, which keeps the normalizer close to 1. Label smoothing, which replaces $e_y$ by $(1 - \varepsilon)\, e_y + \frac{\varepsilon}{V} \mathbf{1}$, also bounds the logits, at the price of calibration.
+:::
+
+## The parameters of the MLP
+<!-- type: example -->
+
+MLP language model ($k = 3$, embeddings 64, hidden 512, $V = 50{,}257$):
+
+- embeddings: $50{,}257 \times 64 \approx 3.2$M parameters
+- `fc1`: $192 \times 512 \approx 0.1$M
+- `fc2`: $512 \times 50{,}257 \approx 25.7$M
+
+. . .
+
+In total, about $29$M parameters, almost 90% of them in the output layer `fc2`.
+
+::: lecture
+Each linear layer from $n$ inputs to $p$ outputs has $np$ weights and $p$ biases, and the embedding table has one vector of 64 numbers per token of the vocabulary. The hidden layer is tiny compared with the two matrices that touch the vocabulary: the output layer, which gives one score to each of the 50,257 tokens, holds most of the parameters. A large vocabulary is expensive for a small model, a question that Part 3 comes back to.
+:::
+
+## Interview: reviewing a training loop you did not write {.interview}
+<!-- type: interview -->
+
+A coding assistant writes a training loop for your classifier and reports 97% test accuracy.
+
+How do you convince yourself that the result is real?
+
+::: answer
+**Leakage.** The most common bug is information passing from the test set to the training. Check the order of operations: the split must come before any statistic is computed (normalization, vocabulary, feature selection), and before augmentation or deduplication. Look for near-duplicates across the split, and for a feature that encodes the label, such as an identifier or a file name.
+
+**Baselines.** A trivial baseline (majority class, a linear model, a bag of words) tells us what 97% means. If the baseline reaches 96%, the improvement is small, and if the classes are imbalanced, accuracy alone is the wrong metric.
+
+**Sanity checks of the training itself.** The loss at initialization should be close to $\log K$ for $K$ balanced classes. The model must be able to overfit a single batch of ten examples. A gradient check or a comparison with a reference implementation on a toy case finds shape and indexing errors that still produce valid numbers.
+
+**Uncertainty.** One run is one sample. Repeat with other seeds and report the spread; with a test set of $n$ examples, the standard error of an accuracy $p$ is about $\sqrt{p(1-p)/n}$, which is about 0.8 points for $n = 500$ and $p = 0.97$.
+:::
+
+## Limitations of MLPs
+<!-- type: content -->
+
+The model above sees a **fixed window** of the last $k$ tokens:
+
+- $k$ is small and fixed: every earlier token is ignored.
+- Each slot of the window has its own weights: the same word is processed differently depending on its position in the window.
+- The first layer grows with $k$: it has $k \times d_{\text{model}}$ inputs, for embeddings of dimension $d_{\text{model}}$.
+
+. . .
+
+An MLP cannot use a long, variable-length context: this is what attention solves.
+
+::: {.lecture .notebook}
+## Lab: an MLP language model {#lab-mlp .lab}
+
+Bigrams only see one character at a time. The MLP of this section (Bengio et al., 2003) looks at a fixed-size window of the last `ctx` characters, embeds each one, concatenates the embeddings, and passes them through an MLP.
+
+The slide's model predicts one token from one window. Here we predict the next character at **every** position of the batch at once: `F.pad` + `unfold` creates all the sliding windows in one go, without any Python loop. Padding on the left makes the windows causal: the window of position $t$ ends at $t$.
+
+```{python}
+class MLPModel(nn.Module):
+    """
+    Fixed-context MLP language model.
+
+    For every position t, embeds the previous `ctx` characters,
+    concatenates the embeddings, and passes them through a 2-layer MLP.
+
+    Uses torch.Tensor.unfold for causal sliding windows (no Python loops).
+    """
+    def __init__(self, vocab_size, ctx=16, d_emb=32, d_hid=256):
+        super().__init__()
+        self.ctx = ctx
+        self.emb = nn.Embedding(vocab_size, d_emb)
+        self.net = nn.Sequential(
+            nn.Linear(ctx * d_emb, d_hid),
+            nn.GELU(),
+            nn.Linear(d_hid, vocab_size),
+        )
+
+    def forward(self, x, y=None):
+        B, T = x.shape
+        # Left-pad with zeros so position 0 has context [0, 0, ..., x[0]]
+        x_pad   = F.pad(x, (self.ctx - 1, 0), value=0)   # (B, T+ctx-1)
+        windows = x_pad.unfold(1, self.ctx, 1)             # (B, T, ctx)
+        e       = self.emb(windows)                        # (B, T, ctx, d_emb)
+        logits  = self.net(e.view(B, T, -1))               # (B, T, vocab_size)
+        loss    = None
+        if y is not None:
+            loss = F.cross_entropy(logits.view(-1, vocab_size), y.view(-1))
+        return logits, loss
+
+
+MLP_CTX = 8
+mlp_model = MLPModel(vocab_size, ctx=MLP_CTX, d_emb=32, d_hid=128)
+print(f"MLPModel: {count_params(mlp_model):,}")
+```
+
+```{python}
+mlp_history = train_loop(mlp_model, n_steps=2000, lr=3e-3)
+```
+
+```{python}
+plot_losses(bigram_history, mlp_history, labels=["Bigram", "MLP"])
+```
+
+```{python}
+print(generate_chars(mlp_model, seed_text="DORINE\n", n_chars=400))
+```
+
+### Experiment: the size of the context
+
+How far back the MLP can look: 4, 8 (default) or 16 characters, each trained for the same number of steps. 
+A larger context gives more information, but the input layer grows linearly with it (`ctx x d_emb` inputs).
+
+```{python}
+ctx_histories = {}
+for ctx in [4, 8, 16]:
+    m = MLPModel(vocab_size, ctx=ctx, d_emb=32, d_hid=128)
+    print(f"ctx = {ctx:2d} ({count_params(m):,} parameters): ", end="")
+    ctx_histories[ctx] = train_loop(m, n_steps=1500, verbose=False)
+plot_losses(*[ctx_histories[c] for c in [4, 8, 16]], labels=["ctx = 4", "ctx = 8", "ctx = 16"], title="MLP: context size")
+```
+
+More context barely helps the MLP: it must learn separate weights for every (position, feature) pair, so distant characters are used inefficiently, and the larger input layer needs more training. Attention will use the context much better.
+
+### Experiment: deeper versus wider MLP
+
+Same context of 8 characters; a third hidden layer, or a hidden layer twice as wide.
+
+```{python}
+class MLPDeep(MLPModel):
+    def __init__(self, vocab_size, ctx=8, d_emb=32, d_hid=128):
+        super().__init__(vocab_size, ctx, d_emb, d_hid)
+        self.net = nn.Sequential(nn.Linear(ctx * d_emb, d_hid), nn.GELU(),
+                                 nn.Linear(d_hid, d_hid), nn.GELU(),
+                                 nn.Linear(d_hid, vocab_size))
+
+
+variants = {"baseline (2 layers, 128)": ctx_histories[8]}            # same model, same number of steps
+for name, m in [("deeper (3 layers, 128)", MLPDeep(vocab_size, ctx=MLP_CTX)),
+                ("wider (2 layers, 256)", MLPModel(vocab_size, ctx=MLP_CTX, d_emb=32, d_hid=256))]:
+    print(f"{name:24} {count_params(m):7,} parameters: ", end="")
+    variants[name] = train_loop(m, n_steps=1500, verbose=False)
+plot_losses(*variants.values(), labels=list(variants), title="MLP: depth and width")
+```
+
+Extra capacity helps more than extra context did (0.07 to 0.08 nats), but the MLP stays far behind the attention-based models below: a fixed window of 8 characters, processed position by position, limits what it can learn.
+:::
+
+## A very quick summary of research on language models
+<!-- type: content -->
+
+* <u>1960 -- 2010</u>: The best language models are built by computational linguists using grammars, rules, and heuristics
+* <u>2010 -- 2017</u>: Deep Learning models start improving: *Recurrent Neural Networks* (RNNs), *Long-Short Term Memory* (LSTMs), but they struggle with **long context**
+* <u>2017 -- today</u>: **Transformers** are the dominant models for language models
+
+::: lecture
+Recurrent networks read the text one token at a time and carry a state vector from one step to the next. They are not limited to a fixed window, but everything they know about the past must fit in that state, and information from far back fades away. Their sequential nature also prevents parallel training over the positions of a text. The Transformer removes both limitations.
+:::
+
+## Scale
+<!-- type: content -->
+
+Noam Brown (OpenAI scientist) in 2022:
+
+> ``All of the incredible progress made in AI in the past 5 years can be summarized in one word: scale``
+
+Scale in two dimensions: in <b>model size</b> (number of parameters) and in <b>data size</b> (number of tokens). The Transformer is the architecture that made this scaling possible.
+
+::: lecture
+The Transformer was introduced by Vaswani et al. (2017), *Attention Is All You Need*, for machine translation. The rest of this lecture builds its decoder part, which is the architecture of GPT and of today's large language models. Part 4 comes back to scale: how the loss depends on the number of parameters and of training tokens.
+:::
+
+::: slides
+---
+
+<!-- type: content -->
+
+:::{.paper}
+![](figs/vaswani-2017.png)
+:::
+:::

@@ -1,0 +1,195 @@
+::: notebook
+This notebook goes with the second lecture of the course. It contains the code of the lecture and the lab, which opens a decoder with the 2025 recipe, `Qwen2.5-0.5B`, and rebuilds or measures each of its components. It starts with the optimizers (AdamW and Muon written from scratch, the spectrum of Qwen's gradients, a race on a small language model) and Mixture of Experts (load balancing, and the routing of a real MoE model), then covers the residual stream, initialization, RMSNorm and pre-norm, SwiGLU, RoPE, state space models, and looped models (a looped Transformer and a tiny recursive model trained from scratch on a task that needs many sequential steps).
+
+**Hardware.** NVIDIA GPU, Apple Silicon or CPU, selected automatically. Models are downloaded from the Hugging Face Hub on first use (1 GB, plus 2.7 GB for the lab on Mixture of Experts). **Runtime**: about 2 minutes on a laptop GPU (Apple M-series), several times longer on CPU.
+:::
+
+::: lecture
+These notes follow the slides of the second lecture and add the explanations given in class. Part 1 built the Transformer of 2017; this lecture first explains how such models are trained, from gradient descent to Adam, AdamW and Muon, then goes through the changes that lead to a decoder of 2025, one component at a time: Mixture of Experts, residual connections and normalization, the MLP block, positional information, state space models, and finally looped Transformers, which reuse the same layers several times. Each part of the lab comes after the part of the lecture it illustrates: we open a small modern model, `Qwen2.5-0.5B`, and rebuild or measure each of its components. The code and its results are shown in full; the notebook contains the same code, ready to run.
+
+Nine interview questions, of the kind asked for machine learning engineer and research positions, are spread over the lecture. They are framed in orange, and each is followed by a detailed answer and discussion, folded so that you can think about the question first.
+:::
+
+::: slides
+# Outline
+<!-- type: content -->
+
+:::: {.columns}
+::: {.column width="50%"}
+1. Optimization
+2. Mixture of Experts
+3. Residuals and normalization
+4. The MLP block
+:::
+::: {.column width="50%"}
+5. Positional information
+6. State space models
+7. Looped Transformers
+:::
+::::
+:::
+
+```{python}
+#| eval: true
+#| class-source: hide-on-slides
+#| code-fold: true
+import math
+import random
+import time
+
+import matplotlib.pyplot as plt
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+plt.rcParams.update({"figure.dpi": 110, "axes.grid": True, "grid.alpha": 0.3})
+_ = torch.manual_seed(0)
+```
+
+::: {.slides .lecture}
+```{python}
+#| eval: true
+#| echo: false
+import json
+
+from IPython.display import HTML, display
+
+
+def animation(kind, data, frame=None, height=None, viewbox=None):
+    """Embed an animation: the trace is computed here in Python, the player (src/anim, TypeScript) draws it.
+    With frame=i, only step i is shown, as a static figure."""
+    payload = json.dumps(data, default=lambda x: x.tolist() if hasattr(x, "tolist") else x).replace("</", "<\\/")
+    options = {"frame": frame, "height": height, "viewbox": viewbox}
+    attrs = "".join(f' data-{k}="{v}"' for k, v in options.items() if v is not None)
+    display(HTML(f'<div class="anim" data-kind="{kind}"{attrs}><script type="application/json">{payload}</script></div>'))
+```
+:::
+
+## The modern decoder recipe {.smaller}
+<!-- type: content -->
+
+In Part 1 we defined the vanilla Transformer (2017). Now let us look at the modern components, used by the decoders of 2025 (Llama 3, Qwen3, DeepSeek-V3, gpt-oss):
+
+| | 2017 | 2025 |
+|---|---|---|
+| Optimizer | Adam | AdamW, Muon |
+| Norm | post-norm LayerNorm | pre-norm RMSNorm |
+| MLP | ReLU | SwiGLU, MoE |
+| Positions | sinusoidal | RoPE |
+
+::: lecture
+The table summarizes the lecture. The first row is about training: the original Transformer was trained with Adam, and the open models of 2025 and 2026 use AdamW or, increasingly, Muon. Each other row is a component of the original Transformer (Vaswani et al., 2017) that the open models of 2024 and 2025 have replaced, for one of two reasons: the stability of training at scale, or the cost of inference. The overall shape did not change: a stack of blocks, each made of an attention layer and an MLP, both wrapped in a residual connection. The lab opens such a model and checks each row of the table on its weights.
+:::
+
+::: {.lecture .notebook}
+## Lab: a modern decoder, opened up {#lab-qwen .lab}
+
+### Setup
+
+```{python}
+import gc
+from contextlib import contextmanager
+
+import pandas as pd
+from datasets import load_dataset
+from huggingface_hub.utils import logging as hub_logging
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers.utils import logging as hf_logging
+
+hf_logging.set_verbosity_error()
+hf_logging.disable_progress_bar()
+hub_logging.set_verbosity_error()
+
+# Device selection: NVIDIA GPU, then Apple Silicon, then CPU.
+if torch.cuda.is_available():
+    DEVICE = "cuda"
+elif torch.backends.mps.is_available():
+    DEVICE = "mps"
+else:
+    DEVICE = "cpu"
+print(f"Device: {DEVICE}   torch {torch.__version__}")
+
+
+def sync():
+    # Wait for the GPU to finish, so that timings are meaningful.
+    if DEVICE == "cuda":
+        torch.cuda.synchronize()
+    elif DEVICE == "mps":
+        torch.mps.synchronize()
+
+
+def free_memory():
+    # Release the memory of deleted models: one kernel runs the whole lab.
+    gc.collect()
+    if DEVICE == "cuda":
+        torch.cuda.empty_cache()
+    elif DEVICE == "mps":
+        torch.mps.empty_cache()
+```
+
+### Qwen2.5-0.5B
+
+`Qwen2.5-0.5B` is a small base model (24 layers, 0.5B parameters) with exactly the 2025 recipe of the lecture. We load it in float32 everywhere, so that our re-implementations can be compared to it up to rounding errors.
+
+```{python}
+MODEL = "Qwen/Qwen2.5-0.5B"
+tok = AutoTokenizer.from_pretrained(MODEL)
+model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=torch.float32, device_map=DEVICE).eval()
+cfg = model.config
+HEAD_DIM = cfg.hidden_size // cfg.num_attention_heads
+ROPE_BASE = cfg.rope_parameters["rope_theta"]
+print(MODEL)
+print(pd.Series({
+    "parameters": f"{sum(p.numel() for p in model.parameters()) / 1e6:.0f}M",
+    "layers": cfg.num_hidden_layers,
+    "width d": cfg.hidden_size,
+    "query heads": cfg.num_attention_heads,
+    "key/value heads": cfg.num_key_value_heads,
+    "head dimension": HEAD_DIM,
+    "MLP hidden size": cfg.intermediate_size,
+    "activation": cfg.hidden_act,
+    "RoPE base": ROPE_BASE,
+    "RMSNorm epsilon": cfg.rms_norm_eps,
+    "vocabulary": cfg.vocab_size,
+    "tied embeddings": cfg.tie_word_embeddings,
+}).to_string())
+```
+
+```{python}
+print(model.model.layers[0])
+```
+
+Every line maps to a section of the lecture:
+
+| Component | In Qwen2.5 | Lecture section |
+|---|---|---|
+| `input_layernorm`, `post_attention_layernorm` | RMSNorm, **before** each sub-layer (pre-norm) | 3. Residuals and normalization |
+| `gate_proj`, `up_proj`, `down_proj`, `act_fn` | SwiGLU MLP | 4. The MLP Block |
+| rotary embedding (inside attention) | RoPE, base $10^6$ | 5. Positional information |
+
+### An evaluation text
+
+We also load a text to measure perplexities: the first scenes of Molière's plays (the model knows French).
+
+```{python}
+moliere = "\n".join(load_dataset("grlll/tiny-moliere", split="train", verification_mode="no_checks")["text"])
+eval_ids = tok(moliere[:10000], return_tensors="pt").input_ids[:, :512].to(DEVICE)
+print(f"{eval_ids.shape[1]} evaluation tokens. Beginning: {tok.decode(eval_ids[0, :40])!r}")
+
+
+@torch.no_grad()
+def perplexity(m, ids=eval_ids, chunk=512):
+    nll, n = 0.0, 0
+    for i in range(0, ids.shape[1], chunk):
+        x = ids[:, i:i + chunk]
+        loss = m(x, labels=x, use_cache=False).loss
+        nll += loss.item() * (x.shape[1] - 1)
+        n += x.shape[1] - 1
+    return math.exp(nll / n)
+
+
+BASE_PPL = perplexity(model)
+print(f"perplexity of {MODEL}: {BASE_PPL:.2f}")
+```
+:::

@@ -8,5 +8,5 @@
     "noUnusedLocals": true,
     "removeComments": false
   },
-  "files": ["src/player.ts", "src/hnsw.ts", "src/lsh.ts", "src/ivf.ts", "src/pq.ts", "src/wm.ts", "src/kgw.ts", "src/race.ts", "src/gumbel.ts", "src/synthid.ts", "src/residual.ts", "src/main.ts"]
+  "files": ["src/player.ts", "src/hnsw.ts", "src/lsh.ts", "src/ivf.ts", "src/pq.ts", "src/wm.ts", "src/kgw.ts", "src/race.ts", "src/gumbel.ts", "src/synthid.ts", "src/residual.ts", "src/optim.ts", "src/muon.ts", "src/moe.ts", "src/main.ts"]
 }

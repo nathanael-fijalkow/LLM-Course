@@ -1,0 +1,123 @@
+# 4. The MLP Block {#4-swiglu requires="2.2"}
+<!-- type: content -->
+
+The MLP of a Transformer block (2017): expand each token to $4d$ features, apply an activation, project back to $d$.
+
+![](figs/mlp_classic.svg){fig-align="center"}
+
+Two matrices, $2 \cdot 4d^2 = 8d^2$ parameters (not counting biases): twice the $4d^2$ of attention.
+
+::: lecture
+The MLP acts on each token separately, after attention has mixed the tokens. The factor 4 comes from the original Transformer ($d = 512$, hidden size 2048) and was kept by GPT-2 and most models after it. With $4d^2$ parameters in the attention projections $W_Q, W_K, W_V, W_O$, the MLP holds two thirds of the $12d^2$ parameters of a block. This section changes two things in this picture: the activation, and the shape of the block, which gains a third matrix.
+:::
+
+## Activations: ReLU and Swish
+<!-- type: content -->
+
+**ReLU** keeps positive values and zeroes the others. **Swish** (or SiLU) is a smooth, self-gated version:
+$$\mathrm{Swish}(x) = x \cdot \sigma(x), \qquad \sigma(x) = \frac{1}{1 + e^{-x}}$$
+where $\sigma$ is the **sigmoid**: it turns a real number into a probability, between 0 and 1.
+
+::: lecture
+Swish was found by an automated search over activation functions (Ramachandran et al., 2017); the same function had been proposed under the name SiLU (Elfwing et al., 2017). GELU, $x\,\Phi(x)$ with $\Phi$ the cumulative distribution function of a standard Gaussian (Hendrycks and Gimpel, 2016), is a close relative, used by BERT and GPT-2. Unlike ReLU, these functions have a non-zero gradient for moderately negative inputs, so that a neuron whose input is negative still learns. The negative bump of Swish reaches its minimum, about $-0.28$, near $x = -1.28$.
+:::
+
+## The shape of Swish
+<!-- type: content -->
+
+:::: {.columns}
+::: {.column width="45%"}
+- large positive $x$: the gate is open, $x$ passes;
+- large negative $x$: the gate is closed;
+- smooth near 0, with a small negative bump.
+:::
+::: {.column width="55%"}
+![](figs/swish.svg)
+:::
+::::
+
+## SwiGLU as a circuit
+<!-- type: content -->
+
+![](figs/swiglu_circuit.svg){fig-align="center"}
+
+The two branches go from dimension $d$ to $h = \frac{8}{3}d$.
+
+The **Hadamard product** $\odot$ multiplies them **entry by entry**, so each hidden feature is scaled by its own gate.
+
+::: lecture
+Read the circuit from left to right. The input $x$ is copied into two branches. The upper branch, $x W_{\text{gate}}$ followed by Swish, gives for each of the $h$ hidden features a factor that is close to 0 (closed) or grows with the input (open). The lower branch, $x W_{\text{up}}$, computes the values of the same $h$ features. Their entry-by-entry product keeps the values whose gate is open, and $W_{\text{down}}$ maps the result back to the dimension $d$ of the residual stream. In a standard MLP, the activation is applied to the values themselves; here the decision of what passes and the value that passes are computed by two different matrices.
+:::
+
+## SwiGLU: the modern MLP block
+<!-- type: content -->
+
+One branch decides **how much** of each hidden feature passes, the other computes **what** passes.
+
+To keep the parameter count of a $4d$ MLP, the hidden size is reduced to about $\frac{2}{3} \cdot 4d = \frac{8}{3}d$.
+
+::: lecture
+Gated linear units were introduced by Dauphin et al. (2017), with a sigmoid as the gate. Shazeer (2020) compared several gates in the MLP of a Transformer and found that the variants with Swish (SwiGLU) and GELU (GEGLU) improve quality at equal parameter count; the paper offers no explanation for this success. PaLM and then Llama adopted SwiGLU, and almost all open models followed. The parameter count explains the factor $\frac{2}{3}$: a standard MLP with hidden size $4d$ has two matrices, $2 \cdot 4d^2 = 8d^2$ parameters, while SwiGLU with hidden size $h$ has three matrices, $3dh$ parameters, and $3dh = 8d^2$ gives $h = \frac{8}{3}d$.
+:::
+
+::: {.lecture .notebook}
+## Lab: the MLP block {#lab-swiglu .lab}
+
+### Activations and their derivatives
+
+Swish (or SiLU), $x\,\sigma(x)$, is a smooth, self-gated ReLU. Unlike ReLU, its gradient is not zero for negative inputs.
+
+```{python}
+x = torch.linspace(-5, 5, 400, requires_grad=True)
+fig, axes = plt.subplots(1, 2, figsize=(9, 3))
+for name, f in [("ReLU", F.relu), ("GELU", F.gelu), ("SiLU / Swish", F.silu)]:
+    y = f(x)
+    (grad,) = torch.autograd.grad(y.sum(), x)
+    axes[0].plot(x.detach(), y.detach(), label=name)
+    axes[1].plot(x.detach(), grad, label=name)
+axes[0].set_title("activation"); axes[1].set_title("derivative")
+for ax in axes:
+    ax.legend(); ax.set_xlabel("x")
+plt.tight_layout(); plt.show()
+```
+
+### The MLP of Qwen
+
+**SwiGLU** (Shazeer, 2020) multiplies a gated path by a linear path: $\mathrm{MLP}(x) = W_{\text{down}}\big(\mathrm{SiLU}(W_{\text{gate}} x) \odot W_{\text{up}} x\big)$. Three matrices instead of two; Llama shrinks the hidden size to $\frac{2}{3} \cdot 4d$ to keep the parameter count of a standard MLP. We check that this formula is exactly Qwen's MLP.
+
+```{python}
+mlp = model.model.layers[0].mlp
+x = torch.randn(5, cfg.hidden_size, device=DEVICE)
+with torch.no_grad():
+    ours = mlp.down_proj(F.silu(mlp.gate_proj(x)) * mlp.up_proj(x))
+    print(f"our SwiGLU versus Qwen's MLP: max difference {(ours - mlp(x)).abs().max():.1e}")
+
+d, hidden_size = cfg.hidden_size, cfg.intermediate_size
+print(f"standard MLP (4d hidden, 2 matrices):     {2 * d * 4 * d / 1e6:.2f}M parameters")
+print(f"SwiGLU with the 2/3 rule (3 matrices):    {3 * d * int(8 * d / 3) / 1e6:.2f}M parameters")
+print(f"Qwen2.5-0.5B: hidden size {hidden_size} = {hidden_size / d:.2f} d -> {3 * d * hidden_size / 1e6:.2f}M parameters per MLP")
+```
+
+Qwen2.5-0.5B does not follow the 2/3 rule: its MLP is twice as wide (5.4 $d$). Small models spend relatively more parameters in their MLPs, where most of the factual knowledge is stored.
+:::
+
+## Interview: where are the 7 billion parameters? {.interview}
+<!-- type: interview -->
+
+Llama 2 7B has width $d = 4{,}096$, 32 layers of 32 attention heads, a SwiGLU MLP with hidden size 11,008, a vocabulary of 32,000 tokens, and separate input and output embeddings.
+
+Count its parameters, and give the share of the attention, of the MLPs and of the embeddings. Where does the number 11,008 come from?
+
+::: answer
+**One layer.** The attention has four $d \times d$ matrices without biases, $W_Q, W_K, W_V, W_O$: $4d^2 = 67{,}108{,}864$ parameters, about 67.1M. The SwiGLU MLP has three matrices of size $d \times h$ with $h = 11{,}008$: $3dh = 135{,}266{,}304$, about 135.3M. The two RMSNorm vectors add $2d = 8{,}192$, which is negligible. One layer has about 202.4M parameters, and the 32 layers about 6.476B.
+
+**Embeddings and total.** The input embedding and the output layer are two matrices of size $32{,}000 \times 4{,}096$, 131.1M each, and the final RMSNorm adds 4,096. The total is
+$$32 \times (4d^2 + 3dh + 2d) + 2Vd + d = 6{,}738{,}415{,}616,$$
+which is exactly the size of the released model (6.74B). The MLPs hold 64% of the parameters, the attention 32% and the embeddings 4%. The classical rule of thumb for a Transformer, $12 L d^2$ (that is, $4d^2$ for the attention and $8d^2$ for an MLP of width $4d$), gives 6.44B for the layers, close to the exact count: SwiGLU with $h \approx \frac{8}{3}d$ has the same $8d^2$ parameters as the standard MLP, and the rounding to 11,008 makes it $8.06\, d^2$.
+
+**Where 11,008 comes from.** The $\frac{2}{3}$ rule of the slides gives $\frac{8}{3} \times 4{,}096 = 10{,}922.7$. The Llama code computes this value and rounds it up to a multiple of 256: $43 \times 256 = 11{,}008$. Matrix dimensions that are multiples of a large power of two map exactly onto the tiles of the GPU's matrix units, while an awkward size leaves some of them partly empty. Llama 3 8B uses the same recipe with an extra multiplier of 1.3 and a rounding to a multiple of 1,024, hence 14,336.
+
+**From parameters to FLOPs.** A forward pass costs 2 FLOPs per weight of every matrix that multiplies the token: the input embedding is a lookup and costs nothing, but the output layer does, so the forward pass costs $2 \times (6.476 + 0.131) \times 10^9 \approx 13.2$ GFLOPs per token. Attention over the context adds $4Cd$ per layer (Section 6): at $C = 4{,}096$ this is 2.1 GFLOPs, 16% more. Training costs three times the forward pass, which gives the $6N$ FLOPs per token of the compute-budget question of Part 1.
+
+**Variants a strong candidate can discuss.** Llama 3 8B keeps $d = 4{,}096$ and 32 layers but uses grouped-query attention with 8 key-value heads, so that $W_K$ and $W_V$ shrink to $4{,}096 \times 1{,}024$ (Section 6), widens the MLP to 14,336, and grows the vocabulary to 128,256 tokens: it has 8.03B parameters, of which 1.05B (13%) are embeddings. In small models the embeddings take an even larger share: Qwen2.5-0.5B ties its input and output embeddings, and still has $151{,}936 \times 896 = 136$M of its 494M parameters (28%) in them, which is why the choice of the vocabulary size (Part 1, Part 3) weighs more for small models. Finally, since the MLPs hold two thirds of the parameters, they are the natural place to add capacity: Mixture of Experts (Section 2) replicates exactly this part of the layer.
+:::

@@ -22,3 +22,6 @@ node_modules/
 
 *.log
 .DS_Store
+
+# Interactive map of the post-training methods: compiled script (inlined into slides/05_methods_map.html)
+src/map/build/

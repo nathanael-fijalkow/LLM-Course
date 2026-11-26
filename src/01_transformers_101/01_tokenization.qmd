@@ -1,0 +1,191 @@
+# 1. Tokenization {#1-tokenization}
+<!-- type: content -->
+
+<u>First step</u>: we need to decompose texts into basic units:
+<br>
+
+- **Characters**: hard to capture semantics
+- **Words**: too many, doesn't capture similarities (long / longer /
+  longest)
+- **Tokens**: somewhere between characters and words (rule of thumb in
+  English: 1 token ≈ 4 characters ≈ 3/4 of a word)
+
+The set of tokens is called the **vocabulary**. Each token is mapped to an integer ID.
+
+::: lecture
+The three choices trade the size of the vocabulary against the length of the sequences. Characters give a vocabulary of about a hundred symbols, but long sequences in which each symbol carries little meaning. Words give short sequences, but the vocabulary is open: every new name, typo or inflected form is missing from it, and *long*, *longer* and *longest* get unrelated IDs. Subword tokens are learned from data so that frequent words are a single token and rare words are split into frequent pieces. Part 3 is devoted to the algorithms that build them (BPE, WordPiece, Unigram).
+:::
+
+## Examples
+<!-- type: example -->
+
+```{python}
+#| eval: true
+import tiktoken
+enc = tiktoken.get_encoding("gpt2")
+words = ["king", "queen", "dog", "cat"]
+for w in words:
+    ids = enc.encode(w)
+    print(f"{w!r:12} -> token ids {ids}")
+```
+
+::: {.callout-note}
+Common words are a single token. Each model has its own tokenizer: here, GPT-2's (BPE).
+:::
+
+## Examples
+<!-- type: example -->
+
+```{python}
+#| eval: true
+text = "Transformers are all you need!"
+token_ids = enc.encode(text)
+print(f"Text: {text!r}")
+print(f"Token IDs: {token_ids}")
+print(f"Tokens: {[enc.decode([t]) for t in token_ids]}")
+print(f"Vocabulary size: {enc.n_vocab}")
+```
+
+**Bottom line**: at this point, we have converted text into a sequence of integers.
+
+::: lecture
+In GPT-2's tokenizer, the space before a word belongs to the token: *king* at the start of a text and *&nbsp;king* inside a sentence are different tokens. A rare word such as *Transformers* is split into pieces.
+:::
+
+## Interview: choosing the vocabulary size {.interview}
+<!-- type: interview -->
+
+You design the tokenizer of a new multilingual LLM. How do you choose the size of the vocabulary?
+
+What goes wrong if it is too small, or too large?
+
+::: answer
+The size $V$ of the vocabulary trades the length of the sequences against the cost and the quality of the token embeddings.
+
+**Too small.** Texts are cut into many short pieces. The sequences get longer, so the same context window holds less text, processing a text costs more, and generation needs more steps. The model also spends part of its layers putting words back together from fragments. At the extreme, byte-level models such as ByT5 have 256 symbols and sequences about four times longer than with subword tokens.
+
+**Too large.** The embedding matrix and the output head have $V \times d_{\text{model}}$ parameters each: with $V = 256{,}000$ and $d_{\text{model}} = 2{,}048$, each of the two matrices has half a billion parameters. More importantly, token frequencies follow Zipf's law: with a larger vocabulary, many tokens are rare and their embeddings receive few gradient updates. Under-trained tokens are a known source of bugs. The "glitch tokens" of the GPT-2 and GPT-3 tokenizer, such as ` SolidGoldMagikarp`, were frequent in the data used to build the tokenizer (they are Reddit user names) but almost absent from the training data of the model, which produced erratic outputs when they appeared in a prompt.
+
+**Multilingual fairness.** A tokenizer learned mostly on English cuts other languages into many more tokens. Petrov et al. (2023) measured that the same text can need up to 15 times more tokens in some languages than in English: their users pay more, fit less text in the context, and often get lower quality. A multilingual model needs a larger vocabulary and a balanced mix of languages to train the tokenizer.
+
+**How to decide in practice.**
+
+- Measure the compression (bytes per token) on held-out text in each target language, and the fraction of the parameters spent on embeddings at the planned model size.
+- Scale the vocabulary with the model: Tao et al. (2024) fit scaling laws in which the optimal vocabulary grows with the compute budget, and conclude that most models use a vocabulary that is too small.
+- Round $V$ up to a multiple of 64 or 128, so that the embedding and output matrices have shapes that GPU kernels handle efficiently (nanoGPT pads the 50,257 tokens of GPT-2 to 50,304 for this reason).
+
+**Beyond the size.** Some well-known failures come from how tokens are cut rather than from their number. A model sees ` strawberry` as one or two tokens, never as a sequence of letters, which is why counting its letters is hard. Numbers are cut into irregular pieces by GPT-2's tokenizer, depending on which digit groups were frequent, which hurts arithmetic; Llama 1 and 2 split numbers into single digits for this reason. Part 3 is devoted to tokenizers.
+:::
+
+::: {.lecture .notebook}
+## Lab: Molière's plays, one character at a time {#lab-data .lab}
+
+The lab builds a character-level language model incrementally, training on Molière's plays:
+
+| Stage | Model | What is new | Section |
+|-------|-------|-------------|---------|
+| 1 | **Bigram** | a bare embedding lookup (no memory) | 2 |
+| 2 | **MLP** | a fixed-size context window, with causal sliding windows | 3 |
+| 3 | **Single attention head** | dynamic, input-dependent weighting of the context | 4 |
+| 4 | **Transformer block** | multi-head attention, MLP, LayerNorm, residual connections | 5 |
+| 5 | **MiniGPT** | stacked blocks, weight tying | 6 |
+
+At each stage, the experiments of the lecture are run in place, with their results: the context size and the shape of the MLP, the causal mask, the head dimension, the number of heads, residual connections, depth versus width, the context length, the temperature and top-k sampling.
+
+### Setup
+
+```{python}
+from collections import Counter
+
+import numpy as np
+from datasets import load_dataset
+
+plt.rcParams.update({"figure.dpi": 110, "axes.grid": True, "grid.alpha": 0.3})
+
+# Device selection: NVIDIA GPU, then Apple Silicon, then CPU.
+if torch.cuda.is_available():
+    device = "cuda"
+elif torch.backends.mps.is_available():
+    device = "mps"
+else:
+    device = "cpu"
+print(f"Device: {device}   torch {torch.__version__}")
+
+STEPS_SCALE = 1.0          # multiply every training length; use 0.3 on CPU
+```
+
+### The data
+
+```{python}
+ds = load_dataset("grlll/tiny-moliere", verification_mode="no_checks")   # skip a size check that some versions fail
+text = "\n".join(ds["train"]["text"])
+
+print(f"Total characters : {len(text):,}")
+print(f"\nFirst 400 characters:\n{text[:400]}")
+```
+
+### Character-level tokenization
+
+We use the simplest possible vocabulary: every unique character gets an integer ID. This gives a very small vocabulary (~90 tokens). Part 3 (Tokenization) explores more sophisticated methods like BPE.
+
+```{python}
+chars = sorted(set(text))
+vocab_size = len(chars)
+print(f"Vocabulary size: {vocab_size} unique characters")
+print(f"Characters: {''.join(chars)!r}")
+
+# Encoder / decoder
+stoi = {c: i for i, c in enumerate(chars)}
+itos = {i: c for i, c in enumerate(chars)}
+
+def encode(s):  return [stoi[c] for c in s]
+def decode(ids): return "".join(itos[i] for i in ids)
+
+# Sanity check
+sample = "Molière parle!"
+print(f"\nencode({sample!r})\n  = {encode(sample)}")
+print(f"decode(...) = {decode(encode(sample))!r}")
+```
+
+### Train / validation split
+
+We take 90% of the text for training and hold out 10% as a validation set.
+The split happens at a single index with no shuffling, to preserve text continuity.
+
+```{python}
+torch.manual_seed(42)
+data = torch.tensor(encode(text), dtype=torch.long)
+
+split_idx = int(0.9 * len(data))
+train_data = data[:split_idx]
+val_data   = data[split_idx:]
+print(f"Train tokens : {len(train_data):,}")
+print(f"Val tokens   : {len(val_data):,}")
+```
+
+### The character distribution
+
+```{python}
+counts = Counter(text)
+labels, freqs = zip(*sorted(counts.items(), key=lambda kv: -kv[1])[:30])
+
+fig, ax = plt.subplots(figsize=(12, 3))
+ax.bar(range(len(labels)), freqs, color="steelblue")
+ax.set_xticks(range(len(labels)))
+ax.set_xticklabels([repr(c)[1:-1] for c in labels], fontsize=9)
+ax.set_ylabel("Count")
+ax.set_title("Top-30 characters by frequency")
+plt.tight_layout()
+plt.show()
+```
+:::
+
+::: slides
+---
+
+<!-- type: content -->
+
+:::{.paper}
+![](figs/bengio-2003.png)
+:::
+:::

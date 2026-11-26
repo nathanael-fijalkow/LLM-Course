@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Post-training methods</title>
+<meta name="description" content="A map of the post-training methods of the lecture, as a sequence of questions.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@400;600;700&family=News+Cycle:wght@400;700&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/contrib/auto-render.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/dagre/0.8.5/dagre.min.js"></script>
+<style>
+/*CSS*/
+</style>
+</head>
+<body>
+<header>
+  <div class="title"><span class="title-main">Post-training methods</span><span class="title-sub">Part 5 of the course: a map, one question at a time</span></div>
+  <nav>
+    <button id="btn-back" title="Back one question (Backspace)">Back</button>
+    <button id="btn-restart" title="Start again (R)">Restart</button>
+    <button id="btn-compare" title="All the methods side by side (C)">Compare</button>
+    <button id="btn-map" class="primary" title="Overview of the whole map (M)">Map</button>
+  </nav>
+</header>
+<div class="layout" id="step-view">
+  <aside id="side">
+    <div class="side-title">Your answers</div>
+    <section id="trail" aria-label="Answers given so far"></section>
+    <section id="tags" aria-label="Properties of the recipe so far"></section>
+    <div id="minimap" title="Open the map (M)">
+      <svg id="minimap-svg" preserveAspectRatio="xMidYMid meet"></svg>
+      <span class="minimap-label">Map (M)</span>
+    </div>
+  </aside>
+  <main>
+    <section id="card" aria-live="polite"></section>
+  </main>
+</div>
+<section id="compare" hidden aria-label="All the methods side by side"></section>
+<div id="overview" hidden>
+  <svg id="overview-svg" preserveAspectRatio="xMidYMid meet"></svg>
+  <div class="overview-bar">
+    <div class="legend">
+      <span><i class="q"></i>question</span>
+      <span><i class="fam-labels"></i>labels</span>
+      <span><i class="fam-teacher"></i>a stronger model</span>
+      <span><i class="fam-self"></i>self-distillation</span>
+      <span><i class="fam-prefs"></i>preferences</span>
+      <span><i class="fam-rl"></i>reinforcement learning</span>
+      <span><i class="fam-inference"></i>inference</span>
+    </div>
+    <div class="overview-help">Click a node to go there · drag, scroll to zoom · 0: reset view · M: close</div>
+    <div class="overview-buttons">
+      <button id="btn-fit" title="Show the whole map (0)">Reset view</button>
+      <button id="btn-close" class="primary">Close</button>
+    </div>
+  </div>
+</div>
+<div id="toast" role="status"></div>
+<script>
+/*JS*/
+</script>
+</body>
+</html>

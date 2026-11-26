@@ -4,7 +4,9 @@
 Each lecture is one Quarto file, src/<deck>.qmd, which builds up to three outputs:
 the slides (slides/<deck>.html), the lecture notes (notes/<deck>.html) and the
 notebook (notebooks/<deck>.ipynb). Quarto writes them next to the source and
-src/_post_render.py moves them to their folders.
+src/_post_render.py moves them to their folders. The file src/<deck>.qmd only holds
+the YAML header and includes the parts of the lecture, src/<deck>/*.qmd: the intro,
+one file per section, the closing slides (see src/sections.py).
 
     python3 render.py                    every lecture, every output
     python3 render.py 01 06              lectures 01 and 06 (a number or a name)
@@ -18,7 +20,8 @@ src/_post_render.py moves them to their folders.
 The notes and the notebook share one cached execution of the lab (src/.jupyter_cache):
 it runs again only when a code cell changes, and can then take several minutes.
 Renders take a lock (/tmp/llm_mva_quarto.lock), so that parallel sessions do not
-share the GPU and the cache at the same time.
+share the GPU and the cache at the same time. Before rendering, src/sections.py checks
+the dependencies declared by the sections and writes the registry src/sections.json.
 """
 
 import argparse
@@ -34,6 +37,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src"
 LOCK = Path("/tmp/llm_mva_quarto.lock")
+sys.path.insert(0, str(SRC))
+import sections  # noqa: E402
 
 # Quarto format -> (option, output folder, output suffix)
 FORMATS = {
@@ -60,8 +65,9 @@ def output(qmd, fmt):
 
 
 def stale(qmd, fmts):
+    changed = sections.mtime(qmd)                  # the lecture file or one of its parts
     return [f for f in fmts if not output(qmd, f).exists()
-            or output(qmd, f).stat().st_mtime < qmd.stat().st_mtime]
+            or output(qmd, f).stat().st_mtime < changed]
 
 
 def select(names):
@@ -117,6 +123,9 @@ def main():
             jobs.append((qmd, wanted, wanted == fmts))
     if not jobs:
         return print("Nothing to render.")
+    sections.write_registry()                      # formats.lua reads it for the "builds on" lines
+    for error in sections.check():
+        print("warning (src/sections.py):", error, flush=True)
 
     failed = []
     for qmd, wanted, everything in jobs:

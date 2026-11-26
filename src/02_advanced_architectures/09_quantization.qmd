@@ -1,0 +1,188 @@
+# 9. Quantization {#9-quantization requires="2.3"}
+<!-- type: content -->
+
+A 70B model in BF16 needs 140 GB, just for the weights. **Quantization** stores weights (and sometimes activations) with fewer bits.
+
+::: lecture
+The memory needed to serve a model is mostly its weights, plus the KV cache. Since generation is memory-bound, smaller weights also mean faster generation: halving the number of bytes per weight roughly halves the time needed to read them at each step. Quantization is usually applied after training (post-training quantization), using at most a small set of calibration texts.
+:::
+
+## Memory and quality
+<!-- type: content -->
+
+| Precision | Bits | 70B weights | Quality loss |
+|---|---|---|---|
+| FP32 | 32 | 280 GB | reference |
+| BF16 | 16 | 140 GB | negligible |
+| INT8 / FP8 | 8 | 70 GB | very small |
+| INT4 / MXFP4 | 4 | 35 GB | small |
+| 2 bits | 2 | 17.5 GB | significant |
+
+::: lecture
+The quality losses in the table are indicative: they depend on the model, the method and the task, and larger models are more robust to quantization. BF16 keeps the 8 exponent bits of FP32 and shortens the mantissa to 7 bits, so it covers the same range of values with less precision; this is why it replaced FP16, which has only 5 exponent bits, for training.
+:::
+
+## Absmax quantization
+<!-- type: content -->
+
+Map $[-\max|x|, \max|x|]$ to the integers $[-127, 127]$:
+$$x_q = \mathrm{round}\!\left(\frac{127}{\max|x|}\, x\right), \qquad \hat{x} = \frac{\max|x|}{127}\, x_q$$
+
+. . .
+
+The scale is stored once per group of weights. One large value (**outlier**) stretches the scale and wastes the integer range for all the others.
+
+::: lecture
+The scale $\max|x| / 127$ maps the largest value to 127, and every value is rounded to the nearest multiple of the scale, so that the rounding error is at most half a step. Storing one scale per row (per output channel), or per group of 64 or 128 consecutive weights, costs a few extra bits per group but adapts the step to the local range of the weights.
+:::
+
+## Absmax in code
+<!-- type: example -->
+
+```{python}
+#| eval: true
+def quantize(w, bits=8, dim=None):
+    qmax = 2 ** (bits - 1) - 1
+    scale = (w.abs().amax() if dim is None else w.abs().amax(dim=dim, keepdim=True)) / qmax
+    return torch.round(w / scale).clamp(-qmax, qmax) * scale            # quantize, then dequantize
+
+torch.manual_seed(42)
+W = torch.randn(512, 512) * torch.exp(torch.randn(512, 1))             # rows of very different scales
+x = torch.randn(512)
+for bits in [8, 4, 2]:
+    errs = [((W @ x - quantize(W, bits, dim) @ x).norm() / (W @ x).norm()).item() for dim in [None, 1]]
+    print(f"{bits} bits: relative output error {errs[0]:7.2%} per tensor, {errs[1]:7.2%} per row")
+```
+
+## Outliers and advanced methods
+<!-- type: content -->
+
+LLM activations contain rare, huge **outlier features** (Dettmers et al., 2022), from about 6.7B parameters on. A naive 8-bit scale is ruined by them.
+
+. . .
+
+**LLM.int8()** keeps the few outlier dimensions in 16 bits and quantizes the rest.
+
+::: lecture
+Dettmers et al. (2022) found that, in models from about 6.7B parameters on, a few dimensions of the hidden states take very large values, in most layers and for most tokens. Quantizing the activations of these dimensions with the same scale as the others destroys the quality of the model. LLM.int8() splits each matrix product in two: the columns of the outlier dimensions are multiplied in 16 bits, and all the others in 8 bits.
+:::
+
+## Advanced methods
+<!-- type: content -->
+
+| Method | Key idea |
+|---|---|
+| GPTQ | correct the error layer by layer (second order) |
+| AWQ | protect channels with large activations |
+| NF4 | 4-bit levels at normal quantiles (QLoRA) |
+| MXFP4 | 4-bit floats, one scale per 32 values (gpt-oss) |
+
+GGUF (llama.cpp) packages such formats for laptops.
+
+::: lecture
+GPTQ (Frantar et al., 2022) quantizes the weights of a layer one column at a time, and updates the columns that remain to compensate for the error, using second-order information computed on a small calibration set. AWQ (Lin et al., 2023) observes that a small fraction of the weights, those multiplied by large activations, matter most, and scales these channels up before quantization. NF4 (Dettmers et al., 2023) places the 16 levels of a 4-bit code at the quantiles of a normal distribution, which fits the distribution of trained weights; QLoRA fine-tunes small adapters on top of a model stored in NF4. MXFP4 is one of the microscaling formats of the Open Compute Project: 4-bit floating-point values, with one shared scale for each block of 32 values. gpt-oss stores the weights of its experts in this format.
+:::
+
+::: {.lecture .notebook}
+## Lab: quantization {#lab-quantization .lab}
+
+### Absmax, per tensor, per row and per group
+
+Absmax quantization maps $[-\max|w|, \max|w|]$ to the integers $[-(2^{b-1}-1), 2^{b-1}-1]$. The scale can be shared by the whole tensor, by each row (output channel), or by each group of 128 consecutive weights. The function `fake_quantize` extends the `quantize` of the slides with groups.
+
+```{python}
+def fake_quantize(w, bits, group=None):
+    # Quantize then dequantize ("fake quantization"); group=None means one scale per row.
+    qmax = 2 ** (bits - 1) - 1
+    if group == "tensor":
+        scale = w.abs().max() / qmax
+        return torch.round(w / scale).clamp(-qmax, qmax) * scale
+    shape = w.shape
+    w = w.reshape(-1, group) if group else w
+    scale = w.abs().amax(dim=-1, keepdim=True).clamp(min=1e-8) / qmax
+    return (torch.round(w / scale).clamp(-qmax, qmax) * scale).reshape(shape)
+
+
+torch.manual_seed(0)
+W = torch.randn(512, 512)
+x = torch.randn(512)
+for title, w in [("Gaussian weights", W), ("one outlier of 100 in the matrix", W.clone().index_put_((torch.tensor([3]), torch.tensor([7])), torch.tensor(100.0)))]:
+    print(title)
+    for bits in [8, 4]:
+        errs = {g: ((w @ x - fake_quantize(w, bits, g) @ x).norm() / (w @ x).norm()).item() for g in ["tensor", None, 128]}
+        print(f"  {bits} bits: relative output error {errs['tensor']:7.2%} per tensor, {errs[None]:7.2%} per row, {errs[128]:7.2%} per group of 128")
+```
+
+One outlier stretches the scale of its whole group and wastes the integer range for all the other weights. Finer groups confine the damage.
+
+### Outliers in a real model
+
+LLM **activations** have a few channels with much larger values than the others, the same channels for all tokens (Dettmers et al., 2022). We look at the residual stream of Qwen after layer 12.
+
+```{python}
+del draft, target, out                                                                         # free the instruct models
+free_memory()
+model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=torch.float32, device_map=DEVICE).eval()   # reload the base model
+with torch.no_grad():
+    h = model(eval_ids[:, :256], output_hidden_states=True).hidden_states[12][0, 1:]          # skip the first token
+channel_max = h.abs().amax(0).cpu()
+top = channel_max.topk(5)
+plt.figure(figsize=(6.5, 3))
+plt.semilogy(channel_max.sort(descending=True).values, ".")
+plt.xlabel("channel (sorted)"); plt.ylabel("max |activation| over tokens"); plt.title("Activation outliers, layer 12")
+plt.tight_layout(); plt.show()
+print(f"median channel max: {channel_max.median():.2f}; top channels {top.indices.tolist()} with max {[round(v, 1) for v in top.values.tolist()]}")
+```
+
+A per-tensor 8-bit scale for these activations would be set by the few outlier channels, leaving almost no resolution for the others. LLM.int8() keeps these channels in 16 bits; SmoothQuant moves the difficulty from activations to weights with a per-channel rescaling.
+
+### Quantizing the weights of Qwen2.5-0.5B
+
+We quantize all the linear layers of the 24 blocks (the embedding stays in full precision), and measure the perplexity on Molière.
+
+```{python}
+# The weights are stored in bfloat16 on the Hub: a bfloat16 copy of the originals is exact, at half the memory.
+originals = {n: p.detach().to(torch.bfloat16) for n, p in model.named_parameters() if p.ndim == 2 and "embed" not in n}
+n_weights = sum(p.numel() for p in originals.values())
+rows = [{"scheme": "float32 (reference)", "bits per weight": 32, "perplexity": BASE_PPL}]
+for label, bits, group in [("int8, per row", 8, None),
+                           ("int4, per tensor", 4, "tensor"), ("int4, per row", 4, None), ("int4, groups of 128", 4, 128),
+                           ("int3, groups of 128", 3, 128)]:
+    with torch.no_grad():
+        for n, p in model.named_parameters():
+            if n in originals:
+                p.copy_(fake_quantize(originals[n].float(), bits, group))
+    overhead = 16 / 128 if group == 128 else 0                    # one 16-bit scale per group
+    rows.append({"scheme": label, "bits per weight": bits + overhead, "perplexity": perplexity(model)})
+with torch.no_grad():
+    for n, p in model.named_parameters():
+        if n in originals:
+            p.copy_(originals[n])
+table = pd.DataFrame(rows).set_index("scheme")
+table["size of the linear layers (MB)"] = table["bits per weight"] * n_weights / 8 / 2**20
+print(table.to_string(float_format="{:,.2f}".format))
+```
+
+Eight bits are free with per-row scales. At 4 bits the granularity of the scales decides everything: one scale per tensor destroys the model, one per row degrades it, one per group of 128 weights keeps it usable. Three bits break this naive scheme. GPTQ and AWQ close most of the remaining gap at 4 bits by choosing the rounding (GPTQ) or rescaling salient channels (AWQ) with a little calibration data. A small model like this one is also harder to quantize than a 70B one, which has more redundancy.
+:::
+
+## Interview: 4-bit weights, 8-bit activations {.interview}
+<!-- type: interview -->
+
+You quantize the weights of a 7B model to 4 bits with one absmax scale per row of 4,096 weights: the perplexity explodes. With one scale per group of 128, the model is fine. Why? What do the groups cost?
+
+Why is quantizing the *activations* to 8 bits harder?
+
+::: answer
+**The error of absmax.** With $b$ bits, absmax uses the integers from $-q$ to $q$ with $q = 2^{b-1} - 1 = 7$ for 4 bits, so the step is $\Delta = \max|w| / 7$, and rounding adds an error of variance $\Delta^2 / 12$ to each weight. Everything depends on the ratio between the largest weight of the group and the typical one. For Gaussian weights of standard deviation $\sigma$, the maximum of 4,096 values is about $3.8\sigma$ and the maximum of 128 values about $2.8\sigma$: the relative error of the weights is 16% per row and 12% per group of 128 (simulated on a $4{,}096 \times 4{,}096$ matrix). This difference alone would not explain a collapse.
+
+**Heavy tails do.** Trained weights are not Gaussian: their distribution has heavy tails, and some rows contain a few weights much larger than the others. With a Student distribution with 3 degrees of freedom (normalized to $\sigma = 1$), the maximum of a row of 4,096 weights is about $16\sigma$, the step is about $2.3\sigma$, and 80% of the weights are rounded to **zero**: the relative error reaches 53%. With groups of 128, the maximum drops to about $5\sigma$, 40% of the weights round to zero, and the error is 22%. A single outlier of $20\sigma$ in a row makes the per-row scheme lose 85% of the other weights of the row, while a group confines the damage to its 127 neighbours. This is what the lab measured on Qwen2.5-0.5B.
+
+**The cost of groups.** Each group stores a scale in 16 bits: $16 / 128 = 0.125$ extra bits per weight, so 4.125 bits in total, or 4.25 with an offset (zero point) per group for an asymmetric range. Smaller groups are more accurate and more expensive: QLoRA uses groups of 64 with a 32-bit scale each, 0.5 bits per weight, and reduces this to about 0.127 bits by quantizing the scales themselves to 8 bits (double quantization; Dettmers et al., 2023). MXFP4 shares an 8-bit power-of-two scale among 32 values, which costs 0.25 bits per weight. A 7B model at 4.125 bits per weight takes 3.6 GB instead of 14 GB in bfloat16.
+
+**Why activations are harder.** Weights are fixed: they can be quantized offline, with any granularity and with calibration (GPTQ, AWQ). Activations change with every input and must be quantized on the fly, and they contain **outlier features**: a few channels whose values are tens of times larger than the others, for almost all tokens (Dettmers et al., 2022), together with the massive activations seen in Section 3. The deeper problem is where the scales can go. In $Y = XW$, a scale per row of $X$ (per token) and a scale per column of $W$ (per output channel) factor out of the sum $\sum_j X_{ij} W_{jk}$, so the integer product can run at full speed and be rescaled afterwards. A scale per *input channel* $j$ of $X$, which is what the outliers call for, does not factor out of this sum. With a per-token scale, the outlier channels set the scale of every token and crush all the other channels.
+
+**The fixes.** LLM.int8() (Dettmers et al., 2022) computes the outlier channels in 16 bits and the rest in 8 bits. SmoothQuant (Xiao et al., 2023) moves the difficulty from the activations to the weights: since $XW = \big(X \mathrm{diag}(s)^{-1}\big)\big(\mathrm{diag}(s) W\big)$, dividing each channel of the activations by $s_j = \max|X_j|^{\alpha} / \max|W_j|^{1-\alpha}$ (with $\alpha = 0.5$ typically) and multiplying the corresponding row of $W$ by it flattens the outliers, and the division can be folded into the preceding normalization. Rotation methods such as QuaRot (Ashkboos et al., 2024) multiply the hidden states by an orthogonal (Hadamard) matrix, which spreads every outlier over all the channels, and fold the inverse rotation into the weights. FP8 formats, whose exponent gives a much wider dynamic range than INT8, are more forgiving, and DeepSeek-V3 was even trained in FP8 with one scale per tile of 128 activations.
+
+**When to do what.** For decoding at a small batch, which is memory-bound, weight-only quantization gives the speed-up: fewer bytes to read, with the products still done in 16 bits after dequantization. Quantizing the activations only pays off when the computation is the bottleneck, in the prefill and at large batch, where 8-bit matrix units double the throughput. The KV cache, finally, is an activation too, and quantizing it to 8 or 4 bits is a common way to fit longer contexts.
+:::

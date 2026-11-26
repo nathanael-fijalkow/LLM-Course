@@ -1,0 +1,399 @@
+# 7. Looped Transformers {#7-looped requires="2.3 2.6"}
+<!-- type: content -->
+
+A Transformer with $L$ layers performs $L$ **sequential steps** of computation per token, whatever the problem.
+
+Some problems need more steps: following a chain of pointers, solving a Sudoku, multi-step arithmetic.
+
+. . .
+
+Three ways to get more sequential computation:
+
+- **more layers**: more parameters;
+- **chain of thought**: generate intermediate tokens;
+- **loops**: apply the **same layers** several times.
+
+::: lecture
+Within one forward pass, the computation of a token goes through the layers one after the other: the depth bounds the number of steps that depend on each other. A problem that needs a long chain of dependent steps, such as following a chain of pointers or propagating constraints in a Sudoku, cannot be solved in one pass by a model that is too shallow, however wide it is. Chain of thought gets around this by writing intermediate results as tokens and reading them back: each generated token is one more pass through the whole model. Looped Transformers take a third route: they reuse the same layers several times inside one forward pass, so that the depth grows without new parameters and without generating tokens. The idea goes back to the Universal Transformer (Dehghani et al., 2018), which applies one block repeatedly with weights shared across depth; it came back in 2025 with looped language models and with tiny recursive networks that solve hard puzzles.
+:::
+
+## Depth as a loop
+<!-- type: content -->
+
+![](figs/looped_depth.svg){fig-align="center"}
+
+::: lecture
+A standard Transformer has $L$ blocks with $L$ sets of weights: depth and parameters grow together. A looped Transformer separates them. Most designs keep a few untied layers at both ends: a **prelude** $P$ that embeds the input, $e = P(x)$, and a **coda** $C$ that turns the final state into the output. In between, a **recurrent block** $R$ updates a state $s$ that has the shape of the residual stream, $s_i = R(s_{i-1}, e)$, for $i = 1, \dots, r$. The number of loops $r$ is not fixed by the architecture: it can change from one training step to the next, and at test time it is a knob, like the number of tokens of a chain of thought. Some models loop the whole stack instead (the Universal Transformer, Ouro), without prelude and coda.
+:::
+
+## Why loop?
+<!-- type: content -->
+
+- **Depth without parameters**: a 2-layer block looped 12 times does 24 layers of computation.
+- **Test-time compute**: choose the number of loops at inference, more for harder inputs, without generating tokens.
+- **Theory**: a $k$-layer block looped $L$ times nearly matches a $kL$-layer model on reasoning tasks, and $T$ loops can simulate $T$ steps of chain of thought (Saunshi et al., 2025).
+
+::: lecture
+Saunshi et al. (2025) make the comparison precise. On synthetic reasoning tasks, a $k$-layer model looped $L$ times nearly matches a non-looped model with $kL$ layers: for the addition of 32 three-digit numbers, one layer looped 12 times reaches 99.6%, against 100% for 12 distinct layers and 0% for one layer used once. They also prove that $m$ steps of chain of thought can be simulated by $m$ loops: chain of thought is a looped model that writes one token per iteration, while a looped model updates the whole state, all positions in parallel, at each iteration. In language modelling the picture is more nuanced: looping a 12-layer model twice recovers only part of the perplexity gap with a 24-layer model, but beats it on math word problems (34.3 against 29.3). Memorization depends on the number of parameters, reasoning on the depth. Ouro (2025) confirms that looping does not increase the knowledge capacity, about 2 bits per parameter with or without loops.
+:::
+
+## A short history {.smaller}
+<!-- type: content -->
+
+| Year | Model |
+|---|---|
+| 2018 | Universal Transformer |
+| 2023 | Looped Transformers |
+| 2025 | Huginn (3.5B) |
+| 2025 | Ouro (1.4B, 2.6B) |
+| 2025 | HRM (27M), TRM (7M) |
+
+::: lecture
+The Universal Transformer (Dehghani et al., 2018) shares the weights of one block across depth and decides per position when to stop, with the adaptive computation time of Graves (2016); it is Turing-complete under some assumptions, where a fixed-depth Transformer is not. Giannou et al. (2023) wrote by hand the weights of a looped Transformer of fewer than 13 layers that emulates a general-purpose computer, and Yang et al. (2024) showed that a 1-layer looped block learns in-context learning algorithms as well as a 12-layer model, with less than 10% of its parameters. In 2025, two lines of work scaled the idea in opposite directions: looped language models with billions of parameters trained on hundreds of billions of tokens (Huginn, Ouro), and tiny recursive networks of a few million parameters trained on a thousand puzzles (HRM, TRM). The next slides take one of each in detail.
+:::
+
+## Input injection
+<!-- type: content -->
+
+At every loop, the recurrent block sees the state **and the input again**:
+$$s_i = R(s_{i-1} + e) \qquad \text{rather than} \qquad s_i = R(s_{i-1})$$
+
+- Without it, the input fades after many loops, and the iteration drifts beyond the number of loops seen in training.
+- With it, the loop behaves like an algorithm that **rereads its input** at every step.
+
+::: lecture
+In the plain weight-tied form, the input only enters through the initial state, $s_0 = e$, and nothing reminds the block of it later. Yang et al. (2024) observed that such models "quickly diverge after the trained loop iterations", while adding the input at every loop gives a stable fixed point far beyond them. Huginn concatenates the state and the input and maps them back to the width of the model with a learned adapter, which its authors found necessary for a stable iteration; the tiny recursive models of the next slides add the input to the state. Input injection also makes the initial state unimportant: Huginn starts from a random state.
+:::
+
+## Training a looped model
+<!-- type: content -->
+
+- Backpropagating through $r$ loops costs memory and time proportional to $r$.
+- **Truncated backpropagation**: run most loops without gradient, and backpropagate through the last $k$ only.
+- **Random depth**: draw the number of loops at each training step, so that the model works for any $r$ at test time.
+
+. . .
+
+Recurrence is fragile: normalize after each sub-layer, and lower the learning rate.
+
+::: lecture
+Truncated backpropagation is the same trick as for recurrent networks: the loops before the last $k$ are run in inference mode, and their effect on the final state is treated as a constant. Huginn draws the number of loops of each training step from a heavy-tailed distribution with a mean of 33, and backpropagates through the last 8 loops only, so that the memory does not depend on the number of loops. Training with a single fixed number of loops makes the model specialize to it: the lab shows a model trained with 6 loops that fails with any other number. Stability is a real difficulty at scale: Huginn's first two training runs failed (the hidden states of all tokens collapsed, then the model learned to ignore the recurrent state), and the third succeeded with a normalization before and after each sub-layer and a lower learning rate; Ouro reduced its number of loops from 8 to 4 after loss spikes.
+:::
+
+## Huginn: a looped language model
+<!-- type: content -->
+
+Geiping et al. (2025): prelude of 2 layers, **recurrent core of 4 layers**, coda of 2 layers; 3.5B parameters.
+
+Trained on **800B tokens** of text, with a **random number of loops** at each training step (33 on average), backpropagating through the last 8 only.
+
+![](figs/huginn_recurrence.svg){fig-align="center"}
+
+::: lecture
+At each training step, the number of loops is drawn at random, from a heavy-tailed distribution with mean 33 and median 29, the same for the whole batch; the gradient goes through the last 8 loops only, so that the memory does not depend on the number of loops. The 800B tokens are the pretraining data (about 795B were actually used), on 4,096 AMD GPUs of the Frontier supercomputer. At 32 loops its effective depth is $2 + 4 \times 32 + 2 = 132$ layers. The figure evaluates the same weights with more and more loops: accuracy rises steeply up to 8 or 16 loops and then saturates, at a level the authors find roughly comparable to OLMo-7B. The saturation point depends on the task: HellaSwag needs about 8 loops, while GSM8K keeps improving up to 32 or 64 (34.8% with chain of thought at 32 loops, and 0% with a single loop). Looped models also get some features for free: a token can stop early when its state stops changing (the distance between successive states is a natural halting criterion), and the state of the previous token can warm-start the next one.
+:::
+
+## Looped language models
+<!-- type: content -->
+
+- Ouro 1.4B, looped 4 times, is "comparable to Qwen3-4B": but 4 loops of 1.4B cost the compute of a **5.6B** model.
+- At **equal compute**, a deeper standard model wins.
+- Beyond the trained depth, accuracy **drops**: Ouro 2.6B Thinking on AIME 2025, 50.3% at 4 loops, 24.3% at 8.
+
+. . .
+
+Looping trades parameters for compute: worth it when **memory** or **data** is the bottleneck, and for tasks that need **depth**.
+
+::: lecture
+Comparisons at equal parameters flatter looped models, since they spend more compute per token: the authors of Loopie (2026) argue that Huginn at 32 loops should be compared with a 112B-parameter model. In its appendix, Ouro trains standard and looped models from 53M to 1.36B parameters on 20B tokens: a standard model with $t$ times more layers beats the looped model with $t$ loops in every run, with a gap that grows with the number of loops and shrinks with the size of the model. Looped models also suffer from **overthinking**: more loops than in training can turn a correct answer into a wrong one, which is why Ouro learns an exit gate that decides how many loops each token needs. Their advantages are elsewhere: fewer parameters to store and to serve, better use of a limited amount of data, and an advantage on tasks that compose several facts or steps.
+:::
+
+## Small data, hard puzzles
+<!-- type: content -->
+
+Sudoku-Extreme, Maze-Hard ($30 \times 30$), ARC-AGI: **1,000 training examples** each.
+
+- Input $x$: the grid as a sequence of tokens (81 for a Sudoku).
+- Output: the whole solution grid, all cells **in parallel**, not token by token.
+- Trained from scratch on each task, with data augmentation.
+
+. . .
+
+LLMs with chain of thought (DeepSeek R1, o3-mini) solve **0%** of Sudoku-Extreme and Maze-Hard.
+
+::: lecture
+Sudoku-Extreme gathers hard Sudokus that need on average 22 backtracks with a classical solver; Maze-Hard asks for the shortest path in $30 \times 30$ mazes whose solution is longer than 110 steps; ARC-AGI is a benchmark of visual puzzles, each defined by two or three examples of input and output grids. The models of the next slides are trained from scratch, on each task separately, on about a thousand examples multiplied by augmentations: 1,000 shufflings of digits, rows and columns that preserve the rules for each Sudoku, rotations, reflections and colour permutations for ARC. They predict all the cells of the output at once, in a single pass, and the question is how much computation they can do in that pass.
+:::
+
+## HRM, the ancestor
+<!-- type: content -->
+
+The Hierarchical Reasoning Model (Wang et al., 2025): two 4-layer Transformers, 27M parameters.
+
+![](figs/hrm_circuit.svg){fig-align="center"}
+
+Gradient through the last call of each module only, justified by a fixed-point argument.
+
+::: lecture
+HRM is presented as inspired by the brain, with a slow and a fast recurrent module. In the figure, the fast module $f_L$ updates $z_L$ $n$ times, reading $x$ and the current $z_H$; then the slow module $f_H$ updates $z_H$ once from $z_L$; this cycle is repeated $T$ times, and the output head reads $z_H$. HRM uses $n = T = 2$ (its own paper swaps the two letters): one forward pass alternates two updates of $z_L$ and one of $z_H$, twice, that is 6 calls of 4-layer networks. Only the last call of each module receives a gradient. The justification comes from deep equilibrium models: if the recurrence reached a fixed point $z^* = F(z^*)$, the implicit function theorem would give its gradient, and keeping the first term of the series $(I - J_F)^{-1} = I + J_F + J_F^2 + \dots$ gives the gradient of the last call only. HRM also introduced the outer loop that TRM keeps, deep supervision, and learned when to stop with Q-learning. Its results surprised: a 27M model trained on 1,000 examples beat large reasoning LLMs on these benchmarks, with 55.0% on Sudoku-Extreme, 74.5% on Maze-Hard and 40.3% on ARC-AGI-1.
+:::
+
+## TRM: a simpler reading of HRM
+<!-- type: content -->
+
+The Tiny Recursive Model (Jolicoeur-Martineau, 2025): $z_H$ becomes the **current answer** $y$, $z_L$ a **latent scratchpad** $z$.
+
+![](figs/trm_circuit.svg){fig-align="center"}
+
+**One** tiny network $f$ (2 layers, 7M parameters). $x$ enters only the update of $z$: this tells $f$ which of the two it is computing.
+
+::: lecture
+TRM keeps what works in HRM and removes the rest. Decoding the two states of HRM with the output head shows that $z_H$ is already an almost correct solution, while $z_L$ decodes to nonsense: $z_H$ is the answer being refined, $z_L$ is a working memory. TRM renames them $y$ and $z$ and drops the biological story, the second network, the fixed-point theorem and the Q-learning. Both states are needed: without $z$, the model would forget how it reached its current answer (the latent plays the role of a chain of thought), and without $y$, it would have to store the answer inside $z$. With a single state, accuracy on Sudoku-Extreme drops from 87.4% to 71.9%.
+:::
+
+## One step of TRM
+<!-- type: content -->
+
+![](figs/trm_recursion.svg){fig-align="center"}
+
+$n = 6$, $T = 3$: **21 calls** of a 2-layer network, an effective depth of 42. Gradient through the **last cycle** only.
+
+::: lecture
+A cycle updates the scratchpad $n$ times, reading the question, the current answer and the scratchpad, and then updates the answer from the answer and the scratchpad. One step of TRM runs $T$ such cycles. The first $T - 1$ run without gradient: they only bring $(y, z)$ closer to a good solution. The last one is backpropagated through all its $n + 1$ calls. This replaces HRM's 1-step gradient, which assumed a fixed point that the recurrence does not reach: on Sudoku-Extreme, backpropagating through the full last cycle raises the accuracy from 56.5% to 87.4%. The price is memory: it grows with $n$, and $n = 12$ runs out of memory.
+:::
+
+## Deep supervision
+<!-- type: content -->
+
+An outer loop, from HRM: the answer is **supervised after each step**, not only at the end.
+
+- One **step** = the $T$ cycles of the previous slide, then a loss on the answer and an optimizer step.
+- The next step **restarts** from $(y, z)$, detached: no gradient flows back to earlier steps.
+- Up to **16 steps** per example: each step learns to **improve** the current answer.
+
+## Deep supervision, pictured
+<!-- type: content -->
+
+![](figs/trm_supervision.svg){fig-align="center"}
+
+::: lecture
+The name comes from Lee et al. (2015), who added losses on the intermediate layers of a deep network; HRM uses it for a recurrent model, with a loss after each pass. The same example is processed by successive steps; each step starts from the $(y, z)$ left by the previous one, computes the cross-entropy of its answer against the solution, and updates the weights, but the gradient never flows back into earlier steps. Each step therefore learns to improve any current answer a little, wherever it starts from. A halting head $q$ is trained, with a binary cross-entropy, to predict whether the current answer is entirely correct; during training, the example is dropped once $q > 0$, which saves computation for the other examples of the batch. At test time, all 16 steps are run. In total, TRM can apply $16 \times 42 = 672$ layers of computation to one puzzle, with a network of 2 layers. An exponential moving average of the weights, which avoids sudden collapses on such small datasets, also matters: 79.9% without it, against 87.4%.
+:::
+
+## A critical look {.smaller}
+<!-- type: content -->
+
+- The improvement is mostly due to the **outer loop**: HRM on ARC-AGI-1 goes from 19% with 1 supervision step to 39% with 16.
+- A plain Transformer (no hierarchy, no recursion) in the same pipeline comes within 5 points (ARC Prize, 2025).
+- Each ARC task is **learned during training**, through an embedding per puzzle: test-time training, not transfer.
+- An **energy model**, a learned cost for each pair of values in each pair of cells, solved by searching for a grid of minimal cost: **7,700 parameters**, trained in 0.04 s, 99.996% of Sudoku-Extreme (Hoover et al., 2026).
+
+::: lecture
+The ARC Prize team re-ran HRM and varied its components. The hierarchy matters little; the refinement loop of deep supervision matters most, and training with it matters more than using it at inference: a model trained with 16 steps and evaluated with one step still reaches 34.9%. On the hidden test set, HRM scored 32% on ARC-AGI-1 and 2% on ARC-AGI-2, against 40.3% and 5.0% on the public one. Both HRM and TRM learn one embedding for each puzzle and each augmentation, and the training data include the demonstration pairs of the evaluation tasks: the model cannot be applied to a task it has not been trained on. Finally, Hoover et al. (2026) solve Sudoku-Extreme and mazes with an energy model, a learned version of a Hopfield-Tank energy from the 1980s. An energy is a function that gives a low value to valid grids: here, the sum over all pairs of cells of a learned cost for the pair of values they hold, plus a cost for each cell. The costs are fitted on the 1,000 training solutions, and a puzzle is solved by a noisy local search, changing one cell at a time, for a grid of minimal energy that keeps the given clues: 99.996% of Sudoku-Extreme against 87.4% for TRM, with 7,700 parameters, at least 1,000 times faster to train. They conclude that these benchmarks are easy for the right inductive bias, and that they cannot tell whether looping scales to harder reasoning. The open question is whether the ideas of TRM, deep recursion of a tiny network with deep supervision, carry over to language models.
+:::
+
+## Interview: looping a language model {.interview}
+<!-- type: interview -->
+
+Your team proposes to replace a 24-layer model by an 8-layer block looped 3 times: "the same quality with a third of the parameters".
+
+What do you expect for the quality on knowledge-heavy and on reasoning-heavy tasks, for the training cost, the latency, and the KV cache? How would you set up a fair comparison?
+
+::: answer
+**Compute.** Per token, the looped model does exactly the computation of 24 layers: the training cost, the inference FLOPs and the latency of one forward pass are those of the 24-layer model, not of an 8-layer model. The loops run one after the other, so they cannot be parallelized across depth. What shrinks is the memory of the weights, three times smaller: fewer GPUs to hold the model, more room for the KV cache and for larger batches, and cheaper storage and deployment.
+
+**Quality.** Expect a split. Knowledge stored in the weights grows with the number of parameters, about 2 bits per parameter whether the model loops or not (Ouro), so closed-book question answering and perplexity will be closer to the 8-layer model than to the 24-layer one: Saunshi et al. find that looping recovers only a third to a half of the perplexity gap. Tasks that need depth rather than memory, such as multi-step arithmetic, composition of facts and math word problems, can match or beat the 24-layer model: in their 1B experiments, 12 layers looped twice score 34.3 on math word problems against 29.3 for 24 layers.
+
+**The KV cache.** Each loop is a different layer for attention, with its own keys and values, so a naive implementation stores a cache per loop and per layer: 24 caches, the same as the 24-layer model, so looping saves no cache memory. Ouro shows that during decoding the cache of the last loop alone is almost as good (GSM8K 78.85 against 78.92), which divides the cache by the number of loops, but that all caches are needed for the prompt.
+
+**Training.** Expect instabilities: Huginn's first runs collapsed, and Ouro reduced its loops from 8 to 4 after loss spikes. Use normalization after each sub-layer, a lower learning rate, and possibly a random number of loops if the depth should be adjustable at test time.
+
+**A fair comparison.** Compare at equal training compute and equal data, not only at equal parameters: the 24-layer model is the iso-FLOP baseline, the 8-layer model the iso-parameter one. Report both, separately for memorization and reasoning benchmarks, and evaluate the looped model at, below and above its trained number of loops. In Ouro's own controlled runs, the deeper standard model won at equal compute; the claim "a third of the parameters for the same quality" is plausible for reasoning, not for knowledge.
+:::
+
+::: {.lecture .notebook}
+## Lab: looped models {#lab-looped .lab}
+
+The task needs many sequential steps. A random linked list of 16 elements is given as its successor function: position $i$ holds the element that follows $i$, or END after the last element. The target, for every element $i$, is the element 6 steps further along the list, or END if there are fewer than 6. Each element of the answer needs 6 hops, and the list has no cycles, so no shortcut exists. A layer of attention can at best double the number of hops it has composed, so 2 layers do at most 4.
+
+### The task
+
+```{python}
+LIST_N, LIST_K, LOOP_D = 16, 6, 64        # list length, number of hops, width
+LIST_END = LIST_N                          # token for "beyond the end of the list"
+
+
+def list_batch(B, k=LIST_K, n=LIST_N):
+    """Random linked lists: input succ[i] (the element after i, or END), target: the element k steps after i."""
+    order = torch.argsort(torch.rand(B, n), dim=1)                    # the elements in list order
+    succ = torch.full((B, n + 1), LIST_END)
+    succ.scatter_(1, order[:, :-1], order[:, 1:])
+    target = torch.arange(n).expand(B, n).clone()
+    for _ in range(k):
+        target = torch.gather(succ, 1, target)                         # END is absorbing
+    return succ[:, :n].to(DEVICE), target.to(DEVICE)
+
+
+succ, target = list_batch(1)
+print("succ:  ", succ[0].tolist())
+print("target:", target[0].tolist(), f"  ({LIST_END} = END)")
+```
+
+### The models
+
+`LoopedNet` applies the same two blocks `loops` times to a state $h$, adding the embedded input $x$ at every loop (input injection). With `loops=1`, it is an ordinary 2-layer Transformer. The blocks are post-norm, as in HRM and TRM: the normalization after each sub-layer keeps the state bounded however many times the blocks are applied.
+
+```{python}
+class LoopBlock(nn.Module):
+    """Attention and MLP, each followed by a residual and a normalization (post-norm, as in HRM and TRM)."""
+    def __init__(self, d=LOOP_D, heads=4):
+        super().__init__()
+        self.attn = nn.MultiheadAttention(d, heads, batch_first=True)
+        self.mlp = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))
+        self.norm1, self.norm2 = nn.RMSNorm(d), nn.RMSNorm(d)
+
+    def forward(self, h):
+        h = self.norm1(h + self.attn(h, h, h, need_weights=False)[0])
+        return self.norm2(h + self.mlp(h))
+
+
+class LoopedNet(nn.Module):
+    """Two blocks applied `loops` times to a state h, with the input x added at every loop (input injection)."""
+    def __init__(self, layers=2):
+        super().__init__()
+        self.tok, self.pos = nn.Embedding(LIST_N + 1, LOOP_D), nn.Embedding(LIST_N, LOOP_D)
+        self.core = nn.Sequential(*[LoopBlock() for _ in range(layers)])
+        self.head = nn.Linear(LOOP_D, LIST_N + 1)
+
+    def forward(self, succ, loops=1):
+        x = self.tok(succ) + self.pos(torch.arange(LIST_N, device=succ.device))
+        h = torch.zeros_like(x)
+        for _ in range(loops):
+            h = self.core(h + x)
+        return self.head(h)
+
+
+def list_accuracy(logits, target):
+    ok = logits.argmax(-1) == target
+    return ok.float().mean().item(), ok.all(-1).float().mean().item()     # per element, whole list
+
+
+def train_looped(model, steps=800, loops=lambda: 1):
+    opt = torch.optim.AdamW(model.parameters(), lr=2e-3)
+    for _ in range(steps):
+        succ, target = list_batch(256)
+        loss = F.cross_entropy(model(succ, loops()).flatten(0, 1), target.flatten())
+        opt.zero_grad(); loss.backward(); opt.step()
+    return model
+```
+
+### Depth versus parameters
+
+Two models with the same 2 blocks, hence the same parameters: one applies them once, the other loops 6 times.
+
+```{python}
+torch.manual_seed(0); random.seed(0)
+t0 = time.time()
+direct = train_looped(LoopedNet().to(DEVICE), loops=lambda: 1)
+looped6 = train_looped(LoopedNet().to(DEVICE), loops=lambda: 6)
+test_succ, test_target = list_batch(2000)
+with torch.no_grad():
+    rows = [{"model": "2 layers, 1 pass", "per element": list_accuracy(direct(test_succ, 1), test_target)[0],
+             "whole list": list_accuracy(direct(test_succ, 1), test_target)[1]},
+            {"model": "2 layers, looped 6 times", "per element": list_accuracy(looped6(test_succ, 6), test_target)[0],
+             "whole list": list_accuracy(looped6(test_succ, 6), test_target)[1]}]
+print(f"{sum(p.numel() for p in direct.parameters()):,} parameters each; {time.time() - t0:.0f} s")
+print(pd.DataFrame(rows).set_index("model").round(3).to_string())
+```
+
+The 2-layer model gets the elements close to the end of the list right, those that need few hops, but never a whole list. The same parameters looped 6 times solve almost every list: the task needs depth, not parameters.
+
+### More loops at test time
+
+The model trained with 6 loops is evaluated with other numbers of loops, and compared with a model trained with a random number of loops between 4 and 8 at each step, as Huginn does.
+
+```{python}
+t0 = time.time()
+looped_rand = train_looped(LoopedNet().to(DEVICE), steps=1200, loops=lambda: random.randint(4, 8))
+loop_counts = [1, 2, 3, 4, 5, 6, 8, 12, 16, 24]
+with torch.no_grad():
+    table = pd.DataFrame({"trained with 6 loops": [list_accuracy(looped6(test_succ, r), test_target)[1] for r in loop_counts],
+                          "trained with 4 to 8 loops": [list_accuracy(looped_rand(test_succ, r), test_target)[1] for r in loop_counts]},
+                         index=pd.Index(loop_counts, name="loops at test time"))
+print(f"{time.time() - t0:.0f} s; whole-list accuracy")
+print(table.round(3).to_string())
+```
+
+The model trained with exactly 6 loops only works with 6: its weights have specialized to this depth, and one loop more or less breaks it. Trained with a random depth, the model needs 4 or 5 loops (with fewer, it cannot do the 6 hops), and then keeps working far beyond the 8 loops it has seen, because input injection and normalization make the iteration settle on its answer. This is what allows a looped language model to choose its number of loops at test time.
+
+### A tiny recursive model
+
+TRM on the same task, with the same blocks: an answer $y$ and a scratchpad $z$ per position, $n = 2$ latent updates and $T = 2$ cycles per supervision step (the first without gradient), and $N_{\text{sup}} = 4$ supervision steps with $(y, z)$ detached between them. The halting head $q$ is trained to predict whether the whole list is correct.
+
+```{python}
+class TinyRecursive(nn.Module):
+    """TRM: one small network f, an answer y and a latent z, both of shape (batch, positions, width)."""
+    def __init__(self, layers=2):
+        super().__init__()
+        self.tok, self.pos = nn.Embedding(LIST_N + 1, LOOP_D), nn.Embedding(LIST_N, LOOP_D)
+        self.net = nn.Sequential(*[LoopBlock() for _ in range(layers)])
+        self.head, self.q_head = nn.Linear(LOOP_D, LIST_N + 1), nn.Linear(LOOP_D, 1)
+        self.y_init, self.z_init = nn.Parameter(0.02 * torch.randn(LOOP_D)), nn.Parameter(0.02 * torch.randn(LOOP_D))
+
+    def embed(self, succ):
+        return self.tok(succ) + self.pos(torch.arange(LIST_N, device=succ.device))
+
+    def start(self, succ):
+        shape = (*succ.shape, LOOP_D)
+        return self.y_init.expand(shape), self.z_init.expand(shape)
+
+    def latent_recursion(self, x, y, z, n):
+        for _ in range(n):
+            z = self.net(x + y + z)                  # latent reasoning
+        y = self.net(y + z)                          # refine the answer
+        return y, z
+
+    def deep_recursion(self, x, y, z, n=2, T=2):
+        with torch.no_grad():                        # T - 1 cycles without gradient
+            for _ in range(T - 1):
+                y, z = self.latent_recursion(x, y, z, n)
+        y, z = self.latent_recursion(x, y, z, n)     # one cycle with gradient
+        return (y.detach(), z.detach()), self.head(y), self.q_head(y.mean(1)).squeeze(-1)
+
+
+torch.manual_seed(0)
+t0 = time.time()
+trm = TinyRecursive().to(DEVICE)
+opt = torch.optim.AdamW(trm.parameters(), lr=2e-3)
+N_SUP = 4
+for _ in range(700):
+    succ, target = list_batch(256)
+    y, z = trm.start(succ)
+    for _ in range(N_SUP):                           # deep supervision
+        (y, z), logits, q = trm.deep_recursion(trm.embed(succ), y, z)
+        solved = (logits.argmax(-1) == target).all(-1).float()
+        loss = F.cross_entropy(logits.flatten(0, 1), target.flatten()) + F.binary_cross_entropy_with_logits(q, solved)
+        opt.zero_grad(); loss.backward(); opt.step()
+print(f"TRM: {sum(p.numel() for p in trm.parameters()):,} parameters, trained in {time.time() - t0:.0f} s")
+```
+
+The answer after each supervision step, on new lists, and the fraction of lists whose halting head has already said "correct":
+
+```{python}
+with torch.no_grad():
+    y, z = trm.start(test_succ)
+    x = trm.embed(test_succ)
+    rows, halted, answer = [], torch.zeros(len(test_succ), dtype=torch.bool, device=DEVICE), None
+    for step in range(1, 11):
+        (y, z), logits, q = trm.deep_recursion(x, y, z)
+        pred = logits.argmax(-1)
+        answer = pred.clone() if answer is None else torch.where(halted[:, None], answer, pred)
+        halted |= q > 0
+        rows.append({"supervision step": step, "whole list": (pred == test_target).all(-1).float().mean().item(),
+                     "halted so far": halted.float().mean().item()})
+print(pd.DataFrame(rows).set_index("supervision step").round(3).to_string())
+print(f"stopping each list when q > 0: whole-list accuracy {(answer == test_target).all(-1).float().mean():.3f}")
+```
+
+After one supervision step almost no list is correct; deep supervision brings the answer close to the solution in two or three steps. Beyond the 4 steps seen in training, the accuracy goes down again: the model **overthinks**, since it was never trained to keep a correct answer unchanged for long. The halting head is meant to avoid this, but it stops almost every list after the second step, too early for some of them: stopping when $q > 0$ is better than running 10 steps, not as good as the best fixed number of steps. Learned halting is imperfect, as Hoover et al. (2026) also observe on the halting heads of HRM and TRM.
+:::

@@ -1,0 +1,510 @@
+# 4. Self-Attention {#4-Self-Attention requires="1.3"}
+<!-- type: content -->
+
+Essentially, the Transformer is a sequence of **communication** and **computation** steps.
+
+* The computation step is the **MLP block**.
+* The communication step is the **attention mechanism**: it allows tokens to share information with each other.
+
+## The MLP inside a Transformer
+<!-- type: content -->
+
+In a Transformer, the MLP is used differently from the window model of Section 3: it processes each token **independently**, with the same weights at every position, and never looks at the neighbouring tokens.
+
+::: lecture
+This removes two of the three limitations of the window model: the weights no longer depend on the position, and the size of the MLP no longer depends on the length of the context. The price is that the MLP alone cannot combine information from several tokens. This is the job of attention.
+:::
+
+## The MLP in code
+<!-- type: example -->
+
+```python
+class MLP(nn.Module):
+    def __init__(self, d_model):
+        super().__init__()
+        hidden_dim = 4 * d_model  # convention: 4 * d_model
+        self.up = nn.Linear(d_model, hidden_dim)
+        self.act = nn.GELU()
+        self.down = nn.Linear(hidden_dim, d_model)
+
+    def forward(self, x):  # x: (batch, T, d_model)
+        return self.down(self.act(self.up(x)))
+```
+
+- The hidden dimension $4d_{\text{model}}$ is a **convention**, from the original Transformer ($d_{\text{model}} = 512$, hidden $2048$).
+- `nn.Linear` acts on the last dimension only: each token is processed independently.
+
+::: lecture
+Nothing forces the factor 4: it is a trade-off found to work well in the original Transformer and kept by GPT-2 ($d_{\text{model}} = 768$, hidden 3072). With this choice, the MLP of a block has about $8d_{\text{model}}^2$ parameters, against $4d_{\text{model}}^2$ for attention, so the MLPs hold about two thirds of the parameters of the blocks. Modern models use a gated MLP such as SwiGLU (Part 2), which has three matrices instead of two; to keep the same number of parameters, the hidden dimension is reduced to about $\frac{8}{3}d_{\text{model}}$, for instance 11,008 for $d_{\text{model}} = 4096$ in Llama 2 7B.
+:::
+
+## The attention mechanism: a high-level view
+<!-- type: content -->
+
+**Input**: dense vectors $x_1, \ldots, x_n$, one per token.
+
+**Output**: new vectors $z_1, \ldots, z_n$, each updated with information from the other tokens.
+
+![](figs/attention_sum.svg){fig-align="center"}
+
+## The attention mechanism: an intuitive explanation
+<!-- type: content -->
+
+Each token produces three vectors:
+
+- **Query** $q_i$: "what information am I looking for?"
+- **Key** $k_i$: "what information do I contain?"
+- **Value** $v_i$: "what information do I provide?"
+
+## Attention as a database lookup
+<!-- type: content -->
+
+Each token stores a (key, value) pair, and its query is compared with every key.
+
+![](figs/attention_db.svg){fig-align="center"}
+
+::: lecture
+In a database, a query matches exactly one key and returns its value. Attention is a soft version of this lookup: the query is compared with every key, each comparison gives a weight, and the result is the weighted average of all the values. Since every step is differentiable, the model can learn what to put in the queries, the keys and the values.
+:::
+
+## Example
+<!-- type: example -->
+
+Consider the sentence: *"The cat sat on the mat because **it** was tired."*
+
+. . .
+
+When processing the token **"it"**, the model needs to resolve the pronoun:
+
+![](figs/attention_db_example.svg){width=100% fig-align="center"}
+
+## Example (continued)
+<!-- type: example -->
+
+The model computes $q_{\text{it}} \cdot k_{\text{cat}}$ and $q_{\text{it}} \cdot k_{\text{mat}}$: which noun is more relevant to **"it"**?
+
+. . .
+
+If $q_{\text{it}} \cdot k_{\text{cat}}$ is much larger, the new representation of **"it"** mostly takes the information in $v_{\text{cat}}$.
+
+![](figs/attention_db_match.svg){width=100% fig-align="center"}
+
+## The attention score
+<!-- type: content -->
+
+The question is: how much should token $i$ attend to token $j$?
+
+We compute an attention score $\alpha_{i,j}$ based on the similarity between $q_i$ and $k_j$.
+
+. . .
+
+$$\alpha_{i,j} = \frac{q_i \cdot k_j}{\sqrt{d_{\text{model}}}}$$
+
+The attention scores are normalized using the softmax function.
+
+::: lecture
+Here $d_{\text{model}}$ is the dimension of the queries and keys, that of the model for a single head (with $h$ heads, it becomes $d_{\text{model}}/h$, see below). The softmax is taken over $j$, separately for each $i$: the weights that token $i$ gives to the other tokens are positive and sum to one.
+:::
+
+## Why scale the attention scores?
+<!-- type: content -->
+
+The argument of the original paper (Vaswani et al., 2017): sum the products $q_i k_i$ one by one, for random $q$ and $k$.
+
+![](figs/dot_product_growth.svg){width="100%" fig-align="center"}
+
+::: lecture
+Without the division, the scores have a spread of about $\sqrt{d_{\text{model}}}$, which is 16 for $d_{\text{model}} = 256$, and the softmax saturates: it puts almost all the weight on one token, and its gradient with respect to the other scores is almost zero, so the model cannot learn to change its attention. With the scaling, the scores have variance about 1 at initialization, whatever the dimension.
+:::
+
+## Interview: spotting a bug from the mathematics {.interview}
+<!-- type: interview -->
+
+A generated implementation of multi-head attention trains well with head dimension 16 but becomes unstable and learns slowly with head dimension 128. The code looks correct.
+
+What do you suspect first, and how do you check?
+
+::: answer
+The first suspect is the missing scaling $1/\sqrt{d_{\text{head}}}$ in the attention scores, where $d_{\text{head}} = d_{\text{model}}/h$ is the dimension of a head.
+
+**Why.** If the entries of $q$ and $k$ are independent with mean 0 and variance 1, then $q \cdot k = \sum_{i=1}^{d_{\text{head}}} q_i k_i$ has mean 0 and variance $d_{\text{head}}$. The typical size of a score therefore grows like $\sqrt{d_{\text{head}}}$: about 4 for $d_{\text{head}} = 16$, and about 11 for $d_{\text{head}} = 128$. The softmax of scores of this size is almost one-hot, so each position attends to a single other position, and the Jacobian of the softmax is close to zero in that regime. The gradients that reach the queries and the keys vanish, and the little signal left is dominated by a few large entries, which explains both the slow learning and the instability.
+
+**Check.** Print the standard deviation of the scores before the softmax, and the entropy of the attention rows, at initialization and during training. Without the scaling, the standard deviation is about $\sqrt{d_{\text{head}}}$ and the entropy is much lower for $d_{\text{head}} = 128$ than for $d_{\text{head}} = 16$. Then add the factor $1/\sqrt{d_{\text{head}}}$: the scores have variance 1 whatever the dimension, and the two configurations behave alike.
+:::
+
+## Context vectors
+<!-- type: content -->
+
+We compute **context vectors** from attention scores and value vectors:
+$$z_i = \sum_j \text{softmax}(\alpha)_{i,j} \cdot v_j$$
+
+. . .
+
+Intuitively, $z_i$ is a weighted average of the value vectors, where the weights are given by the attention scores.
+
+::: lecture
+Stacking the queries, keys and values of all tokens as the rows of matrices $Q$, $K$ and $V$, the whole computation is
+$$Z = \mathrm{softmax}\left(\frac{QK^\top}{\sqrt{d_{\text{model}}}}\right) V,$$
+with the softmax applied to each row. The matrix $QK^\top$ contains the scores of all pairs of tokens: this is the attention matrix, and the formula is what the code below implements.
+:::
+
+## Computing the query, key, and value vectors
+<!-- type: content -->
+
+The query, key, and value vectors are computed from the input token embeddings using learned linear transformations:
+$$q_i = W_q x_i, \quad k_i = W_k x_i, \quad v_i = W_v x_i$$
+
+In other words, we have three matrices $W_q$, $W_k$, and $W_v$ that project the input vector $x_i$ into the query, key, and value spaces.
+
+::: lecture
+The same three matrices are used at every position. This is what makes attention independent of the length of the text: the number of parameters is $3 \times d_{\text{model}} \times d_{\text{model}}$, whatever the number of tokens.
+:::
+
+## Implementing a self-attention head
+<!-- type: example -->
+
+```python
+class SelfAttentionHead(nn.Module):
+    def __init__(self, d_in, d_head):
+        super().__init__()
+        self.W_q = nn.Linear(d_in, d_head, bias=False)
+        self.W_k = nn.Linear(d_in, d_head, bias=False)
+        self.W_v = nn.Linear(d_in, d_head, bias=False)
+        self.scale = d_head ** 0.5
+
+    def forward(self, x, mask=None):
+        Q = self.W_q(x)
+        K = self.W_k(x)
+        V = self.W_v(x)
+        scores = (Q @ K.transpose(-2, -1)) / self.scale
+        weights = F.softmax(scores, dim=-1)
+        return weights @ V
+```
+
+## Two important remarks
+<!-- type: content -->
+
+The attention mechanism only requires **matrix multiplications** (and a softmax computation), which are highly optimized on modern hardware.
+
+. . .
+
+<br>
+
+It is entirely **data-driven**: the model learns to compute the query, key, and value vectors in a way that captures the relevant information for the task at hand, without any hand-crafted rules.
+
+::: {.lecture .notebook}
+The same head as above, with an optional mask and the attention weights returned for inspection; Section 6 uses it with a causal mask.
+:::
+
+```{python}
+#| eval: true
+#| class-source: hide-on-slides
+#| code-fold: true
+
+class SelfAttentionHead(nn.Module):
+    """A single self-attention head."""
+    def __init__(self, input_dim, head_dim):
+        super().__init__()
+        self.W_q = nn.Linear(input_dim, head_dim, bias=False)
+        self.W_k = nn.Linear(input_dim, head_dim, bias=False)
+        self.W_v = nn.Linear(input_dim, head_dim, bias=False)
+        self.scale = head_dim ** 0.5
+
+    def forward(self, x, mask=None):
+        # x: (batch, seq_len, input_dim)
+        Q = self.W_q(x)  # (batch, seq_len, head_dim)
+        K = self.W_k(x)  # (batch, seq_len, head_dim)
+        V = self.W_v(x)  # (batch, seq_len, head_dim)
+
+        # Attention scores: (batch, seq_len, seq_len)
+        scores = (Q @ K.transpose(-2, -1)) / self.scale
+
+        if mask is not None:
+            scores = scores.masked_fill(mask == 0, float('-inf'))
+
+        weights = F.softmax(scores, dim=-1)
+        context = weights @ V  # (batch, seq_len, head_dim)
+        return context, weights
+```
+
+::: {.lecture .notebook}
+## Lab: a single attention head {#lab-attention .lab}
+
+With MLPs the context window is fixed. The token at position 3 always weighs position 1 the same, regardless of the actual content.
+
+**Idea**: make the context *input-dependent*. Each token dynamically selects which past tokens to look at. Self-attention computes, for each token, a *weighted sum* of past token values:
+
+$$z_t = \sum_{s \le t} \alpha_{t,s} \cdot v_s \qquad \alpha_{t,s} = \text{softmax}\!\left(\frac{q_t \cdot k_s}{\sqrt{d_{\text{head}}}}\right)$$
+
+where $q, k, v$ are learned linear projections of the input. **Causal mask**: we forbid attending to future positions (masked with $-\infty$ before softmax).
+
+Attention alone does not know the order of the tokens: permuting the past tokens permutes the terms of the sum, which does not change it. The model therefore adds a learned **positional embedding** to each token embedding (Section 6).
+
+```{python}
+class SingleHeadLM(nn.Module):
+    """
+    Language model with a single causal self-attention head.
+    """
+    def __init__(self, vocab_size, ctx=CONTEXT, d_model=256, head_dim=256):
+        super().__init__()
+        self.ctx      = ctx
+        self.tok_emb  = nn.Embedding(vocab_size, d_model)
+        self.pos_emb  = nn.Embedding(ctx, d_model)
+        self.Q        = nn.Linear(d_model, head_dim, bias=False)
+        self.K        = nn.Linear(d_model, head_dim, bias=False)
+        self.V        = nn.Linear(d_model, head_dim, bias=False)
+        self.proj     = nn.Linear(head_dim, vocab_size)
+        self.scale    = head_dim ** -0.5
+        # Causal mask: lower-triangular matrix (buffer moves with the model to device)
+        self.register_buffer("mask", torch.tril(torch.ones(ctx, ctx)))
+
+    def forward(self, x, y=None):
+        B, T   = x.shape
+        pos    = torch.arange(T, device=x.device)
+        e      = self.tok_emb(x) + self.pos_emb(pos)               # (B, T, d_model)
+        q, k, v = self.Q(e), self.K(e), self.V(e)                  # (B, T, head_dim)
+        scores = (q @ k.transpose(-2, -1)) * self.scale             # (B, T, T)
+        scores = scores.masked_fill(self.mask[:T, :T] == 0, float('-inf'))
+        attn   = F.softmax(scores, dim=-1)                          # (B, T, T)
+        out    = attn @ v                                            # (B, T, head_dim)
+        logits = self.proj(out)                                      # (B, T, vocab_size)
+        loss   = None
+        if y is not None:
+            loss = F.cross_entropy(logits.view(-1, vocab_size), y.view(-1))
+        return logits, loss
+
+    @torch.no_grad()
+    def get_attn_weights(self, x):
+        """Return attention weights for visualisation."""
+        pos    = torch.arange(x.shape[1], device=x.device)
+        e      = self.tok_emb(x) + self.pos_emb(pos)
+        q, k   = self.Q(e), self.K(e)
+        scores = (q @ k.transpose(-2, -1)) * self.scale
+        scores = scores.masked_fill(self.mask[:x.shape[1], :x.shape[1]] == 0, float('-inf'))
+        return F.softmax(scores, dim=-1)   # (B, T, T)
+
+
+attn_model = SingleHeadLM(vocab_size)
+print(f"SingleHeadLM: {count_params(attn_model):,}")
+```
+
+```{python}
+attn_history = train_loop(attn_model, n_steps=3000, lr=3e-3)
+```
+
+```{python}
+plot_losses(bigram_history, mlp_history, attn_history,
+            labels=["Bigram", "MLP", "1-head attn"])
+```
+
+```{python}
+print(generate_chars(attn_model, seed_text="DORINE\n", n_chars=400))
+```
+
+A single attention head with no MLP is weaker than the MLP: it can choose **where** to look, but each output is only a weighted average of value vectors followed by a linear map. It has no non-linear processing of what it reads.
+
+### Visualising attention patterns
+
+Let's look at what the attention head has learned to focus on.
+
+```{python}
+attn_model.eval()
+snippet = "DORINE\nC'est la faute de votre maître qui n'a"
+ids     = encode(snippet)
+x_vis   = torch.tensor([ids], dtype=torch.long, device=device)
+weights = attn_model.get_attn_weights(x_vis)[0].cpu().numpy()  # (T, T)
+
+T   = len(ids)
+fig, ax = plt.subplots(figsize=(10, 8))
+im  = ax.imshow(weights, aspect="auto", cmap="Blues", origin="upper",
+                vmin=0, vmax=weights.max())
+ax.set_xticks(range(T))
+ax.set_yticks(range(T))
+ax.set_xticklabels([repr(c)[1:-1] for c in snippet], fontsize=7)
+ax.set_yticklabels([repr(c)[1:-1] for c in snippet], fontsize=7)
+ax.set_title("Attention weights: row = query position, col = key position")
+plt.colorbar(im, ax=ax, fraction=0.03)
+plt.tight_layout()
+plt.show()
+print("\nNote the triangular shape: each token only attends to itself and earlier tokens.")
+```
+
+### Experiment: removing the causal mask
+
+Without the mask, position $t$ can attend to position $t+1$, which is exactly the character it must predict. Training becomes trivial, and the model learns nothing usable for generation, where the future is not available.
+
+```{python}
+class SingleHeadNoCausal(SingleHeadLM):
+    def forward(self, x, y=None):
+        B, T = x.shape
+        e = self.tok_emb(x) + self.pos_emb(torch.arange(T, device=x.device))
+        q, k, v = self.Q(e), self.K(e), self.V(e)
+        attn = F.softmax((q @ k.transpose(-2, -1)) * self.scale, dim=-1)      # no mask: the model sees the future
+        logits = self.proj(attn @ v)
+        loss = F.cross_entropy(logits.view(-1, vocab_size), y.view(-1)) if y is not None else None
+        return logits, loss
+
+
+no_causal = SingleHeadNoCausal(vocab_size)
+h_nc = train_loop(no_causal, n_steps=1500, verbose=False)
+plot_losses(attn_history, h_nc, labels=["causal", "no mask (cheating)"], title="Removing the causal mask")
+print(generate_chars(no_causal, seed_text="DORINE\n", n_chars=200))
+```
+
+The model copies the next character from its input. At generation time there is no next character to copy, and the output is garbage. The causal mask is what makes training on all positions in parallel equivalent to next-token prediction.
+
+### Experiment: the head dimension
+
+The head dimension is the size of the query, key and value vectors.
+
+```{python}
+head_rows = []
+for head_dim in [16, 64, 256]:
+    m = SingleHeadLM(vocab_size, head_dim=head_dim)
+    print(f"head_dim = {head_dim:3d} ({count_params(m):,} parameters): ", end="")
+    h = train_loop(m, n_steps=1500, verbose=False)
+    head_rows.append({"head_dim": head_dim, "parameters": count_params(m), "val loss": h[-1]["val"]})
+print(pd.DataFrame(head_rows).set_index("head_dim").round(3).to_string())
+```
+
+The head dimension barely matters here: 16, 64 and 256 give the same loss within noise, although the parameter count quadruples. A single head is limited by its structure (one attention pattern, no MLP), not by the size of its query, key and value vectors.
+:::
+
+## Quiz: Attention complexity
+<!-- type: quiz -->
+<!-- answer: C -->
+
+**Question**: For a sequence of $n$ tokens, what is the memory complexity of the attention matrix?
+
+A) $O(n)$: linear in sequence length
+
+B) $O(n \log n)$: pseudo-linear
+
+C) $O(n^2)$: quadratic
+
+D) $O(d_{\text{model}} \cdot n)$: linear in embedding dimension
+
+::: answer
+**C**. Every token is compared with every other token, which gives an $n \times n$ attention matrix: time and memory both grow as $O(n^2)$.
+:::
+
+## Complexity
+<!-- type: content -->
+
+For a sequence of $n$ tokens with embedding dimension $d_{\text{model}}$:
+
+. . .
+
+Computing all pairwise scores $\alpha_{i,j} = q_i \cdot k_j / \sqrt{d_{\text{model}}}$ requires comparing every token with every other token: that is $n^2$ dot products.
+
+. . .
+
+**Consequence**: the attention matrix is $n \times n$, so both compute and memory scale as $O(n^2)$.
+
+. . .
+
+::: {.callout-note}
+For $n = 128\,000$ tokens, the attention matrix has ~16 billion entries. This is why long-context efficiency is an active research area.
+:::
+
+::: lecture
+More precisely, in each block the cost of the attention scores and of the weighted sums grows like $n^2 d_{\text{model}}$, while the cost of the projections and of the MLP grows like $n\, d_{\text{model}}^2$. For short texts the second term dominates; attention takes over once $n$ exceeds a few times $d_{\text{model}}$. Optimized kernels such as FlashAttention (Dao et al., 2022) never store the full matrix, which makes long contexts affordable in memory, though not in compute.
+:::
+
+## Interview: from 4k to 128k tokens {.interview}
+<!-- type: interview -->
+
+Your model was trained with a context of 4,096 tokens, and you are asked to support 128,000.
+
+What breaks, in memory, in compute and in modelling? What would you do?
+
+::: answer
+As an example we take a 7B model with $L = 32$ layers, width $d_{\text{model}} = 4{,}096$, and 32 heads.
+
+**Memory of attention.** The naive implementation stores the $n \times n$ matrix of scores of each head. For $n = 131{,}072$, it has $1.7 \times 10^{10}$ entries, 34 GB in bfloat16, for a single head of a single layer. The standard fix is **FlashAttention** (Dao et al., 2022): it processes the keys block by block and maintains a running maximum and a running sum for the softmax (the "online softmax"), so that the full matrix never exists in memory. The result is exact, the memory becomes linear in $n$, and it is faster because it moves much less data between the memory and the compute units, although the compute is still quadratic.
+
+**Compute.** Per layer and per token, the cost of the projections and of the MLP does not depend on the length of the context, while the cost of attention grows linearly with $n$. Up to a few thousand tokens the projections and the MLP dominate, but at 128k tokens attention costs several times more than the rest: each token becomes several times more expensive, and the prefill of a 128k prompt is dominated by attention.
+
+**Memory of the KV cache.** At inference, the keys and values of all previous tokens are kept (the KV cache of Section 6). Per token, this is $2 \times L \times d_{\text{model}}$ numbers, 0.5 MB in bfloat16 for our model, so 64 GB for a single sequence of 128k tokens, more than four times the weights. 
+Some ideas to cope with this: grouped-query attention, where several query heads share the same keys and values (Llama 3 8B has 8 key-value heads for 32 query heads, hence a cache four times smaller); quantized caches; layers that only attend to a sliding window of the last few thousand tokens (Mistral 7B; Gemma 2 and 3 alternate local and global layers); compressing keys and values into a latent vector (multi-head latent attention, DeepSeek).
+
+**Modelling.** The model has never seen positions beyond 4,096. Learned absolute position embeddings cannot extrapolate at all: GPT-2 has exactly 1,024 of them. With rotary embeddings (RoPE, Part 2), positions beyond the training range produce rotation angles never seen in training, and the quality collapses. The fixes rescale the positions so that the new range maps onto angles seen in training: position interpolation (Chen et al., 2023), then NTK-aware scaling and YaRN (Peng et al., 2023), which rescale the low frequencies more than the high ones. Many models also raise the base frequency of RoPE (Llama 3 uses 500,000 instead of 10,000). In all cases, this is followed by **continued pretraining on long documents**, typically a few billion tokens with a progressively increasing length, and the data must contain genuinely long dependencies: books, code repositories, long reports.
+
+**Training.** Even with FlashAttention, the activations grow linearly with $n$, so a single sequence of 128k tokens may not fit on one GPU. One uses gradient checkpointing and **context parallelism**, which splits the sequence over several GPUs and passes the keys and values around a ring (ring attention).
+
+**Evaluation.** Finding a "needle" sentence in a long haystack is too easy to be convincing. Models use the middle of a long context less well than its beginning and its end (Liu et al., 2023, *Lost in the Middle*), and benchmarks such as RULER test multi-hop retrieval and aggregation over the whole context. Finally, a good answer asks whether 128k tokens is the right solution: for many products, retrieval (Part 6) gives better results at smaller cost.
+:::
+
+## Multi-Head Attention
+<!-- type: content -->
+
+Instead of a single attention head, we run multiple heads in parallel.
+
+Each head can learn to attend to different types of information. Their
+outputs are concatenated and projected.
+
+![](figs/multihead.svg){fig-align="center"}
+
+::: lecture
+With $h$ heads, each head works in dimension $d_{\text{model}}/h$, so that their concatenated outputs have dimension $d_{\text{model}}$ again. The number of parameters and the cost are the same as for a single head of dimension $d_{\text{model}}$: multi-head attention does not make the model larger, it splits it into several independent attention patterns. One head can follow the previous token while another looks for the subject of the sentence.
+:::
+
+## Multi-head attention implementation
+<!-- type: content -->
+
+```python
+class MultiHeadAttention(nn.Module):
+    def __init__(self, d_model, num_heads):
+        super().__init__()
+        head_dim = d_model // num_heads
+        # One independent SelfAttentionHead per head
+        self.heads = nn.ModuleList([
+            SelfAttentionHead(d_model, head_dim)
+            for _ in range(num_heads)
+        ])
+        self.W_out = nn.Linear(d_model, d_model, bias=False)
+
+    def forward(self, x, mask=None):
+        # Run all heads in parallel, concatenate their outputs
+        head_outputs = [head(x, mask)[0] for head in self.heads]
+        # concat: (batch, seq_len, d_model)
+        concat = torch.cat(head_outputs, dim=-1)
+        return self.W_out(concat)
+```
+
+## Interview: why several heads? {.interview}
+<!-- type: interview -->
+
+With $h$ heads of dimension $d_{\text{model}}/h$, multi-head attention has the same number of parameters and roughly the same cost as a single head of dimension $d_{\text{model}}$. What does it improve on?
+
+What goes wrong at the extreme $h = d_{\text{model}}$, with heads of dimension 1?
+
+::: answer
+**One head, one distribution.** A head computes, for each token, a single probability distribution over the previous tokens and returns the corresponding average of the values. The softmax tends to concentrate this distribution, so a single head struggles to gather two unrelated pieces of information at once, for instance the previous token and the subject of the sentence. With $h$ heads, each token gets $h$ independent distributions, whose outputs live in separate coordinates of the concatenation and do not blur each other. Splitting $W_{out}$ into $h$ blocks of rows $W_{out}^k$ shows that the layer is a sum of $h$ independent mechanisms (the tokens are the rows of $X$, and the mask is omitted):
+$$\mathrm{MHA}(X) = \sum_{k=1}^{h} \mathrm{softmax}\Big(\frac{X W_q^k (X W_k^k)^\top}{\sqrt{d_{\text{model}}/h}}\Big)\, X W_v^k W_{out}^k.$$
+
+**The price: low-rank scores.** The scores of head $k$ form the matrix $X W_q^k (W_k^k)^\top X^\top$, whose rank is at most $d_{\text{model}}/h$. Smaller heads can only express simpler attention patterns, which Bhojanapalli et al. (2020) call the low-rank bottleneck of multi-head attention. The extreme case $h = d_{\text{model}}$ makes this concrete. With heads of dimension 1, the query and the key of each token are scalars $a_i$ and $b_j$, and the score is $a_i b_j$. For a given query, the softmax of $a_i b_j$ over $j$ is monotone in $b_j$: the head can only attend to the tokens with the largest $b_j$ (if $a_i > 0$) or the smallest (if $a_i < 0$), with a sharpness set by $|a_i|$. It can no longer express "find the token that matches me". In practice, heads have dimension 64 or 128 (GPT-2: 12 heads of 64; Llama 3 8B: 32 heads of 128), and the number of heads grows with the width.
+
+**What heads do.** Trained heads specialize: some attend to the previous token, some follow syntactic relations, some attend to rare words (Voita et al., 2019). Many heads can be removed after training with little loss (Michel et al., 2019, *Are Sixteen Heads Really Better than One?*), but having them helps training. In interpretability, the **induction heads** (Olsson et al., 2022), which complete patterns of the form `[A][B] ... [A]` with `[B]`, are a composition of two heads in different layers: a previous-token head writes "the token before me was A" into the residual stream, and the induction head uses it to find where A appeared earlier and copies the token that followed.
+
+**The cost is not exactly the same.** The number of operations is the same, but there are $h$ matrices of scores instead of one. The KV cache has the same size as for a single head of dimension $d_{\text{model}}$, and this is what multi-query and grouped-query attention change: all heads, or groups of heads, share the same keys and values, which divides the cache by the size of the groups with little loss in quality.
+:::
+
+## Positional embeddings
+<!-- type: content -->
+
+Attention is **blind to the order** of the tokens: $z_i = \sum_j \mathrm{softmax}(\alpha)_{i,j}\, v_j$ is a sum, and a sum does not depend on the order of its terms.
+
+- After *the dog chased the cat* and after *the cat chased the dog*, a final token gets the same representation.
+
+. . .
+
+Fix: add to each token embedding a vector $p_i$ that encodes its **position** $i$: $\ x_i = embed_{\text{token}_i} + p_i$.
+
+How to build $p_i$ (learned, sinusoidal, rotary): next lecture, *Advanced architectures*.
+
+::: lecture
+Without position information, self-attention is permutation-equivariant: permuting the input tokens permutes the outputs in the same way. For the prediction at the last position, the order of the earlier tokens is simply lost, and a language model cannot work without it. The code of Section 6 uses the simplest fix, as in GPT-2: a learned embedding, one vector per position up to the context window, added to the token embeddings. Part 2 compares this choice with sinusoidal and rotary embeddings (RoPE), which most recent models use.
+
+With a causal mask, the symmetry is not complete: token $i$ attends to exactly $i$ tokens, and a model without position embeddings can learn to recover some positional information from this (Haviv et al., 2022). Standard models nevertheless add explicit position information.
+:::

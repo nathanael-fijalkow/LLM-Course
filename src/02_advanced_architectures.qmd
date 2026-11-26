@@ -1,0 +1,67 @@
+---
+title: "Large Language Models"
+subtitle: "Part 2: Advanced Architectures"
+author: "Nathanaël Fijalkow, <br>CNRS, LaBRI, University of Bordeaux,<br>NukkAI, Paris"
+# One source, three outputs (see formats.lua): `quarto render` builds the slides
+# (slides/02_advanced_architectures.html), the lecture notes (notes/02_advanced_architectures.html)
+# and the notebook (notebooks/02_advanced_architectures.ipynb). The notes and the notebook
+# share one cached execution of the lab (about 2 minutes on a laptop GPU, then cached
+# until a code cell changes). `quarto render ... --to revealjs` builds only the slides.
+filters:
+  - formats.lua
+fig-format: png
+fig-dpi: 110
+format:
+  html:
+    output-file: 02_advanced_architectures_notes.html       # moved to notes/02_advanced_architectures.html
+    embed-resources: true
+    html-math-method: katex
+    theme: solar
+    css: notes.css
+    include-after-body: anim/include.html   # the animation player
+    toc: true
+    toc-depth: 2
+    format-links: false   # formats.lua adds links that survive the move to notes/
+    code-overflow: wrap
+    execute:
+      cache: true
+  ipynb:
+    output-file: 02_advanced_architectures_notebook.ipynb   # moved to notebooks/02_advanced_architectures.ipynb
+    execute:
+      cache: true
+  revealjs:   # last: when rendered before the others, it loses its embedded resources
+    output-file: 02_advanced_architectures.html
+    embed-resources: true
+    html-math-method: katex
+    code-fold: true
+    theme: moon
+    css: custom.css
+    include-after-body: anim/include.html
+    echo: true
+    slide-number: true
+    controls: true
+    progress: true
+    history: true
+    center: true
+    transition: fade
+    execute:
+      eval: false    # the lab does not run for the slides: slide cells say `#| eval: true`
+---
+
+{{< include 02_advanced_architectures/intro.qmd >}}
+
+{{< include 02_advanced_architectures/01_optimization.qmd >}}
+
+{{< include 02_advanced_architectures/02_mixture_experts.qmd >}}
+
+{{< include 02_advanced_architectures/03_residuals_normalization.qmd >}}
+
+{{< include 02_advanced_architectures/04_activations_swiglu.qmd >}}
+
+{{< include 02_advanced_architectures/05_positional_information.qmd >}}
+
+
+{{< include 02_advanced_architectures/06_beyond_attention_state_space.qmd >}}
+
+{{< include 02_advanced_architectures/07_looped_transformers.qmd >}}
+

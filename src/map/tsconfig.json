@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "target": "ES2019",
+    "lib": ["ES2019", "DOM", "DOM.Iterable"],
+    "module": "none",
+    "outFile": "build/map.js",
+    "strict": true,
+    "noUnusedLocals": true,
+    "removeComments": false
+  },
+  "files": ["src/data.ts", "src/app.ts"]
+}
