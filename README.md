@@ -22,8 +22,8 @@ David's lectures come as slides in PDF. Nath's lectures come as slides, lecture 
 | 4 | November 12 | Nath | Post-training and alignment | [Slides](slides/05_post_training.html), [Lecture notes](notes/05_post_training.html), [Notebook](notebooks/05_post_training.ipynb), [Recording](https://u-bordeaux-fr.zoom.us/rec/share/agRYane6iPKXA_tI-lM_APGbIR0ylmINIZIhQIYxUcrbloPv9AWdYwaLlba59Al6.2g4tdldzsOtG6h1B) (passcode: `=S3^kc2U`) |
 | 5 | November 19 | David | Decoding and inference optimization | [Slides (PDF)](david/lecture05_inference.pdf) |
 | 6 | November 26 | Nath | Advanced architectures | [Slides](slides/02_advanced_architectures.html), [Lecture notes](notes/02_advanced_architectures.html), [Notebook](notebooks/02_advanced_architectures.ipynb) |
-| 7 | December 3 | David | Agents | |
-| 8 | December 10 | Nath | Advanced topics | |
+| 7 | December 3 | David | Agents | [Slides (PDF)](david/lecture07_Agents.pdf) |
+| 8 | December 10 | Nath | Mechanistic interpretability | [Slides](slides/09_mech_interp.html) |
 
 
 ## Repository layout
