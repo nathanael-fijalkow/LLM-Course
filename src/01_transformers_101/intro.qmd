@@ -1,0 +1,45 @@
+::: notebook
+This notebook goes with the first lecture of the course. It contains the code of the lecture and the lab, in which we build a character-level language model on Molière's plays in five stages, from a bigram table to a small GPT.
+
+**Hardware.** NVIDIA GPU, Apple Silicon or CPU, selected automatically. **Runtime**: about 20 minutes on a laptop GPU. On CPU, set `STEPS_SCALE = 0.3` in the setup cell of the lab: all training runs become shorter (and the losses a little higher).
+:::
+
+::: lecture
+These notes follow the slides of the first lecture and add the explanations given in class. Each part of the lab comes after the part of the lecture it illustrates: we build a character-level language model on Molière's plays in five stages, from a bigram table to a small GPT, and run the experiments of the lecture on it. The code and its results are shown in full. The notebook contains the same code ready to run.
+
+I included interview questions for machine learning engineer and research positions. They are framed in orange, and each is followed by a detailed answer and discussion, folded so that you can think about the question first.
+:::
+
+::: slides
+# Outline
+<!-- type: content -->
+
+:::: {.columns}
+::: {.column width="50%"}
+0.  Language models
+1.  Tokenization
+2.  Embeddings
+3.  Multi-layer perceptron
+4.  Self-attention
+:::
+::: {.column width="50%"}
+5.  Blocks
+6.  Decoder Transformer and generation
+7.  Using Hugging Face models
+:::
+::::
+:::
+
+```{python}
+#| eval: true
+#| class-source: hide-on-slides
+#| code-fold: true
+# Imports shared by the sections of the lecture
+import math
+import time
+import matplotlib.pyplot as plt
+import pandas as pd
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+```

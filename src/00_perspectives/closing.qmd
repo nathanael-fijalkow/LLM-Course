@@ -1,0 +1,13 @@
+## Summary
+<!-- type: content -->
+
+| | What changed | What did not |
+|---|---|---|
+| **Developer** | the code is written for us | specifying, reviewing, designing systems |
+| **Researcher** | experiments are cheap | choosing questions, judging evidence |
+
+The jobs have changed dramatically, but they require **the same core skills**: understanding **mathematics** and **abstraction**.
+
+::: lecture
+The tools will keep changing, probably faster than any course can follow. A course on language models can therefore not promise skills tied to one tool; it can try to teach what makes a person useful with any of them. The rest of the course goes in that direction: for each component of a modern language model, from tokenization to watermarking, we look at what it is, why it works, and how to check that an implementation does what it should.
+:::

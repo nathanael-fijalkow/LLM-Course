@@ -21,8 +21,8 @@ for k in range(T):
     v[k] = (beta * v[k - 1] if k else 0.0) + g[k]
 
 fig, ax = plt.subplots(figsize=(11, 3.4), facecolor="none")
-ax.bar(t - 0.2, g, width=0.4, color=muted, label=r"gradient $g_t$, alternating")
-ax.bar(t + 0.2, v, width=0.4, color=blue, label=r"momentum $m_t$")
+ax.bar(t - 0.2, g, width=0.4, color=muted, label=r"gradient across the valley, alternating")
+ax.bar(t + 0.2, v, width=0.4, color=blue, label=r"momentum across the valley")
 a = 1 / (1 + beta)
 for s in (1, -1):
     ax.axhline(s * a, color=fg, lw=1.5, ls="--")

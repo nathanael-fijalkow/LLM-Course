@@ -1,0 +1,50 @@
+# 1. What has changed {#1-changed}
+<!-- type: content -->
+
+> Focus of this discussion: the jobs of researcher and of developer.
+
+## Two jobs
+<!-- type: content -->
+
+| | Before | Now |
+|---|---|---|
+| **Developer** | write the code, debug it, read the documentation | specify, delegate, review, integrate |
+| **Researcher** | implement the experiment, write the proof, search the literature | choose the question, run many experiments in parallel, check the results |
+
+. . .
+
+In many scenarios, **writing code is no longer required**.
+
+::: lecture
+Both jobs used to contain a large amount of production work: typing the implementation, writing the first version of a proof, running through the literature by hand, producing the plots. A language model now does most of this work, often at an acceptable level. What remains for the person is everything around the production: deciding what is worth doing, stating it precisely, and judging the result.
+:::
+
+## The bottleneck has moved
+<!-- type: content -->
+
+- The cost of **producing** code falls towards zero.
+- The question becomes **what to produce**, and deciding **whether it is right** and **useful**.
+
+. . .
+
+AI is faster than we are, but **not always smarter**.
+
+::: lecture
+When code and proof production is cheap, what the researcher and the developer bring are the questions and the verdicts. A model can write ten implementations of an idea in the time it takes to read one, so the person who cannot tell the good one from the bad one gains nothing from the speed. The speed is useful only to someone who can use it to explore, and then to select.
+
+The model is fast, wide and tireless; it has read more code and more papers than any of us. It is also fluent in a way that hides its errors: a wrong answer comes in the same confident tone as a right one. The rest of the lecture is about how to work under these conditions.
+:::
+
+## What the job is now
+<!-- type: content -->
+
+Being the **architect of ideas**:
+
+- choosing the problem, and stating it precisely;
+- splitting it into parts that can be delegated and checked;
+- recognizing whether an answer is correct;
+- understanding why something works.
+
+::: lecture
+An architect does not lay the bricks, but must know what a wall can carry. The comparison is useful in one more respect: the architect is responsible for the building, whoever laid the bricks. A bug in generated code is still a bug in our software, and a false lemma suggested by a model is still a false lemma in our paper.
+:::

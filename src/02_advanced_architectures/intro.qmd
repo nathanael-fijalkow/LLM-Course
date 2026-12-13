@@ -1,7 +1,7 @@
 ::: notebook
 This notebook goes with the second lecture of the course. It contains the code of the lecture and the lab, which opens a decoder with the 2025 recipe, `Qwen2.5-0.5B`, and rebuilds or measures each of its components. It starts with the optimizers (AdamW and Muon written from scratch, the spectrum of Qwen's gradients, a race on a small language model) and Mixture of Experts (load balancing, and the routing of a real MoE model), then covers the residual stream, initialization, RMSNorm and pre-norm, SwiGLU, RoPE, state space models, and looped models (a looped Transformer and a tiny recursive model trained from scratch on a task that needs many sequential steps).
 
-**Hardware.** NVIDIA GPU, Apple Silicon or CPU, selected automatically. Models are downloaded from the Hugging Face Hub on first use (1 GB, plus 2.7 GB for the lab on Mixture of Experts). **Runtime**: about 2 minutes on a laptop GPU (Apple M-series), several times longer on CPU.
+**Hardware.** NVIDIA GPU, Apple Silicon or CPU, selected automatically. Models are downloaded from the Hugging Face Hub on first use (1 GB, plus 2.7 GB for the lab on Mixture of Experts). **Runtime**: about 6 minutes on a laptop GPU (Apple M-series), several times longer on CPU.
 :::
 
 ::: lecture

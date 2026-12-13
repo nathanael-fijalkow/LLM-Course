@@ -1,0 +1,53 @@
+## Summary
+<!-- type: content -->
+
+| Data | Method | Section |
+|---|---|---|
+| demonstrations, teacher answers | SFT, distillation, rejection sampling | 2 |
+| comparisons, thumbs up or down | reward model + PPO; DPO, KTO | 4 |
+| a verifier | RLVR with GRPO and its fixes | 5 |
+| rubrics, a check plus a confidence, nothing | rubric rewards, RLCR, TTRL | 6 |
+| a teacher, or the model with privileged context | on-policy (self-)distillation | 7 |
+| any of the above, on a small budget | LoRA, QLoRA | 8 |
+
+::: lecture
+Modern pipelines combine several rows. A typical recipe for a reasoning model starts with SFT on traces distilled from a stronger model, runs RL with verifiable rewards on math and code and with rubrics or a reward model elsewhere, and ends with a round of preference optimisation for style and safety; small models of the same family are then obtained by on-policy distillation from the large one.
+:::
+
+::: {.lecture .notebook}
+## Lab: comparing the models {#lab-compare .lab}
+
+The same questions, answered by the models of the lab: full SFT, DPO on top of SFT, SFT with LoRA, and the instruct model of Hugging Face as a reference.
+
+```{python}
+def compare(question):
+    prompt = sft_tokenizer.apply_chat_template(
+        [{"role":"system","content":"You are a helpful assistant."},
+         {"role":"user","content":question}],
+        tokenize=False, add_generation_prompt=True
+    )
+    print(f"Q: {question}")
+    for label, mdl in [("SFT", sft_model), ("DPO", dpo_model), ("LoRA", merged_model)]:
+        ans = generate(prompt, mdl=mdl, tok=sft_tokenizer, max_new_tokens=50)
+        print(f"  {label+':':<6} {ans}")
+    print(f"  {'Ref:':<6} {generate(make_prompt(question), max_new_tokens=50)}")
+    print()
+
+for q in ["What is the capital of France?", "What is 7 × 8?", "Define gradient descent."]:
+    compare(q)
+```
+
+### What we observed
+
+| Method | Data | What it optimizes | What we observed |
+|---|---|---|---|
+| SFT | (prompt, response) pairs | likelihood of the responses | a base model learns the chat format and the answers |
+| DPO | (prompt, chosen, rejected) | the margin of implicit rewards, against a reference | the margin grows, mostly by pushing the rejected answers down |
+| LoRA | same as SFT | a low-rank update, under 1% of the parameters | the loss decreases more slowly than with full fine-tuning, but the answers are learned |
+| GRPO | prompts and a verifier | group-normalized advantages, KL to the reference | held-out accuracy up; RL only reinforces what the model already does sometimes |
+| On-policy self-distillation | prompts and their answers | KL from the model given the answer to the model without it, on its own samples | held-out accuracy up, more than with GRPO in our run; the context of the teacher decides what is learned |
+| Reward model | preference pairs | Bradley-Terry likelihood | a linear head on hidden states ranks 65% of held-out pairs |
+| Arena | pairwise votes | Bradley-Terry scores | confidence intervals; style biases the ranking |
+
+**Next**: Part 6, retrieval and semantic search.
+:::

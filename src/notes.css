@@ -22,3 +22,6 @@ details.interview-answer > summary {
   cursor: pointer;
   margin-bottom: 0.8rem;
 }
+
+/* Section number and dependencies under a section heading (formats.lua, src/sections.py) */
+.requires p { font-size: 0.9rem; color: #93a1a1; margin-top: -0.4rem; }

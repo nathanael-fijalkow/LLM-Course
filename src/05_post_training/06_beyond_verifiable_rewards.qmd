@@ -1,0 +1,145 @@
+# 6. Beyond Verifiable Rewards {#6-beyond-verifiable requires="5.5"}
+<!-- type: content -->
+
+A verifier gives a reliable reward, but:
+
+- most tasks have **no verifier**: medical advice, writing, research questions;
+- a binary reward checks the answer, and ignores **how sure** the model is;
+- labelled problems run out: can the model reward **itself**?
+
+::: lecture
+The success of RLVR on math and code raised the question of how far it extends. This section presents three directions explored since 2025: rewards built from written criteria, rewards that also score the confidence of the model, and rewards computed without any label.
+:::
+
+## Rubrics as rewards
+<!-- type: content -->
+
+For each prompt, a **rubric**: a list of weighted criteria that a good answer must meet.
+
+> - *Mentions that the symptoms require urgent care* (essential)
+> - *Asks about current medication* (important)
+> - *Recommends a specific drug dose* (pitfall)
+
+A judge model checks each criterion; the reward is the weighted fraction of criteria met.
+
+. . .
+
+Rubrics as Rewards ([Gunjal et al., 2025](https://www.alphaxiv.org/abs/2507.17746)): up to 31% better (relative) than a judge giving a single score, on HealthBench.
+
+::: lecture
+A judge asked for a single score of 1 to 10 is a reward model in disguise, with the same weaknesses: it prefers long and confident answers, and can be hacked. A rubric splits the judgement into checks that are each close to verifiable, such as "the answer mentions X", which a smaller judge can make reliably. The rubrics are written per prompt, by experts or by a strong model given a reference answer; HealthBench ([OpenAI, 2025](https://www.alphaxiv.org/abs/2505.08775)) is an evaluation of medical conversations graded with rubrics written by physicians. Checklists generated automatically from the instruction play the same role for instruction following ([Viswanathan et al., 2025](https://www.alphaxiv.org/abs/2507.18624)). Rubrics move the human effort from comparing answers to writing criteria, as constitutions did for preferences.
+:::
+
+## Binary rewards imply guessing
+<!-- type: content -->
+
+With the reward $\mathbb{1}[\text{correct}]$, a model that is right with probability $p$ gets:
+
+| Behaviour | Expected reward |
+|---|---|
+| answers | $p$ |
+| says "I don't know" | $0$ |
+
+. . .
+
+It is always better to answer something, so RLVR trains the model to **guess with confidence**.
+
+::: lecture
+[Kalai et al. (2025)](https://www.alphaxiv.org/abs/2509.04664) argue that this explains a large part of hallucinations: most training rewards and most benchmarks grade answers as right or wrong, and abstaining scores zero, so a model that guesses always looks better than a model that admits its uncertainty. The probabilities of the model suffer as well. Pre-trained models are fairly well calibrated: among the answers they give a probability of 0.8, about 80% are right. The GPT-4 technical report ([OpenAI, 2023](https://www.alphaxiv.org/abs/2303.08774)) showed that post-training degraded this calibration, and RL sharpens the distribution further (Section 5).
+:::
+
+## Rewarding calibrated confidence
+<!-- type: content -->
+
+**RLCR** ([Damani et al., 2025](https://www.alphaxiv.org/abs/2507.16806)): the model gives an answer $y$ and a confidence $q \in [0, 1]$. With $c = \mathbb{1}[y \text{ correct}]$:
+
+$$R(y, q) = c - (q - c)^2$$
+
+. . .
+
+The penalty $(q - c)^2$ is the **Brier score**. If $y$ is correct with probability $p$, its expected value is
+$$\mathbb{E}\big[(q - c)^2\big] = p\,(1 - q)^2 + (1 - p)\, q^2 = (q - p)^2 + p\,(1 - p),$$
+smallest at $q = p$.
+
+- The best policy gives its most likely answer, with its true probability of being right.
+- Same accuracy as RLVR, much better calibration, also outside the training domain.
+
+::: lecture
+The Brier score is a *proper scoring rule*: a scoring rule is proper when the forecaster minimises its expected penalty by reporting its true belief, which is what the computation on the slide shows. Another one is the log score $-\log q$ (or $-\log(1 - q)$ when the answer is wrong). Damani et al. prove that the correctness term and a bounded proper scoring rule can be added without conflict: the reward is maximised by the answer most likely to be correct, stated with its probability of being correct. An unbounded rule such as the log score does not have this property, since its penalty for a confident wrong answer is infinite. In their experiments, the model writes its reasoning, then the answer, then an analysis of its uncertainty and the confidence; on question answering and math, accuracy is unchanged while the calibration error drops sharply, including on datasets not seen in training. A stated confidence also helps at test time: when several answers are sampled, a vote weighted by confidence beats a plain majority vote.
+:::
+
+## Decisions instead of text: Jev
+<!-- type: content -->
+
+TypeSafe AI (September 2026): **"System One" models**, for fast decisions inside software.
+
+- Input: a **state** (text, JSON, images) and **typed questions**: a choice among options, a score, a box in an image.
+- Output: for each question, the answer **and its probability distribution**. No text is generated.
+- All the questions are answered **in parallel**, in one request.
+- Trained with **RLCD**, *reinforcement learning for calibrated decisions*: the confidence must match the accuracy.
+
+. . .
+
+The company reports latencies of 70 to 500 ms, against seconds for an LLM. The architecture and the training are not published.
+
+::: lecture
+The name refers to the two systems of Kahneman (2011): System 1 is fast and intuitive, System 2 slow and deliberate. Reasoning models are System 2: they think in text before answering. Jev aims at the many decisions that software takes all the time, such as routing a ticket, extracting a field or choosing the next action of an agent, where a free-form text that must then be parsed is slow and error-prone. Since the method is not published, the next slide describes how a model of this kind can be post-trained, from what this lecture has covered; it is our analysis, not the description of Jev.
+:::
+
+## Post-training a decision model
+<!-- type: content -->
+
+An encoder reads the state once; each question gets a **distribution** $\pi_\theta(a \mid s)$ over a finite set of options.
+
+- The expected reward is an **exact sum**, $\sum_a \pi_\theta(a \mid s)\, r(s, a)$: no sampling, no variance.
+- Reward $\mathbb{1}[a = a^*]$: the optimum puts all the mass on the most likely option, **overconfident**.
+- Reward = a **proper score of the distribution**, $\log \pi_\theta(a^* \mid s)$ or the Brier score: the optimum is the true probability, **calibrated**.
+
+. . .
+
+- If we know the answers, we use **SFT** with the cross-entropy, which is the log score.
+- If we only know the **outcome** of a decision, we use **RL**.
+
+::: lecture
+For a single question with options $a$, suppose that the correct option is distributed as $p(a \mid s)$. The expected accuracy reward is $\sum_a \pi(a \mid s)\, p(a \mid s)$, which is linear in $\pi$ and maximised by a point mass on the most likely option: the policy becomes deterministic, and its probabilities say nothing about its chances of being right. Scoring the distribution itself with a proper rule gives instead $\pi = p$. This is the classifier setting of an encoder fine-tuned with a cross-entropy head, as in Part 6, and the lesson of RLCR applies to it directly. Two practical points remain. A network trained with the cross-entropy is calibrated in expectation but becomes overconfident when it overfits, and rescaling its logits by a temperature fitted on held-out data fixes much of this ([Guo et al., 2017](https://www.alphaxiv.org/abs/1706.04599)). And when the right option is unknown but the effect of a decision can be observed, as for an agent in a game, the problem is a *contextual bandit*: one option is sampled, its outcome is scored, and the policy gradient of Section 3 applies with episodes of a single step. Answering all the questions in parallel means that they are conditionally independent given the state: there is no chain of thought, which is the price of speed.
+:::
+
+## Interview: calibrating a reasoning model {.interview}
+<!-- type: interview -->
+
+After RLVR with a binary correctness reward, your model solves more problems, but it states wrong answers as confidently as right ones and almost never says "I don't know".
+
+Explain why. How would you change the reward so that the model's confidence becomes meaningful, and how would you check that it worked?
+
+::: answer
+**Why.** With the reward $\mathbb{1}[\text{correct}]$, an answer that is right with probability $p$ is worth $p$ in expectation and an abstention is worth $0$, so the optimal policy always answers, whatever $p$. Nothing in the reward depends on how the answer is phrased, so nothing pushes the model to express doubt; if the base model hedged on hard questions, hedging was simply never reinforced. RL also lowers the entropy of the policy (Section 5), so the probabilities of the model, and the agreement between its samples, become less informative: the model has learned to be decisive, not to be right more often on the questions where it is decisive.
+
+**Rewarding abstention.** A first fix gives $+1$ for a right answer, $-\lambda$ for a wrong one and $0$ for an abstention. Answering is then worth $p - \lambda(1 - p)$, which is positive when $p > \lambda / (1 + \lambda)$: with $\lambda = 1$, the model should answer when it is more than 50% sure. This sets a single threshold, chosen in advance, and gives no graded confidence.
+
+**A proper scoring rule.** RLCR ([Damani et al., 2025](https://www.alphaxiv.org/abs/2507.16806)) asks the model for an answer and a confidence $q$, and adds the Brier score: $R = c - (q - c)^2$ with $c = \mathbb{1}[\text{correct}]$. For a fixed answer right with probability $p$, $\mathbb{E}[(q - c)^2] = (q - p)^2 + p(1 - p)$, minimal at $q = p$, so the best policy reports its true probability. The correctness term keeps the incentive to find the right answer, and with a bounded rule the two terms do not conflict. The log score is also proper but unbounded: a confident wrong answer costs an arbitrarily large penalty, which dominates the reward and makes training unstable. With the confidence in hand, the downstream system can choose its own abstention threshold, for instance per application.
+
+**Checking.**
+
+- A **reliability diagram**: group the answers by stated confidence and plot the accuracy of each bin against its confidence; the expected calibration error (ECE) is the average gap, weighted by the size of the bins.
+- **Discrimination**, not only calibration: a model that always states the base rate, say 0.6, is perfectly calibrated and useless. The area under the ROC curve of the confidence, as a predictor of correctness, measures whether it separates right from wrong answers; the Brier score itself decomposes into a calibration term and a refinement term.
+- **Out of domain**: calibration learned on math must be checked on other tasks, where the model's accuracy is different.
+- **Accuracy**: it must not drop, otherwise the model may have learned to give easy, safe answers.
+
+**Going further.** A confidence can also be obtained without training, by sampling several answers and measuring their agreement, as in self-consistency; this costs several generations per question, and after RL the agreement is inflated by the sharpening. The same reasoning applies to a classifier or a decision model: an accuracy reward makes it overconfident, a proper score of its distribution makes it calibrated, and temperature scaling on held-out data corrects what overfitting breaks.
+:::
+
+## Rewards without labels
+<!-- type: content -->
+
+Can the model reward itself, on questions without known answers?
+
+- **TTRL** ([Zuo et al., 2025](https://www.alphaxiv.org/abs/2504.16084)): sample a group, take the **majority answer** as the label, reward agreement with it.
+- **INTUITOR** ([Zhao et al., 2025](https://www.alphaxiv.org/abs/2505.19590)): the reward is the **self-certainty** of the model, the distance of its next-token distributions from the uniform one.
+
+. . .
+
+- **Spurious rewards** ([Shao et al., 2025](https://www.alphaxiv.org/abs/2506.10947)): on Qwen2.5-Math-7B, even **random** rewards raised MATH-500 by 21 points (29 with the true reward). Not on Llama or OLMo.
+
+::: lecture
+These rewards push the model towards its own most frequent or most confident answers: they sharpen the distribution, like RL with a true reward, but without any information about which answers are right. They help when the mode of the model is already right more often than not, and they reinforce its mistakes otherwise; over long runs, they can collapse to answers that are confidently wrong. The result on random rewards shows that part of the gains of RLVR on some models come from the optimisation itself, here from the clipping of GRPO amplifying behaviours that the model already had, such as reasoning in code. The lesson for experiments is practical: a new RL method must be tested on several model families, and compared with weak baselines, before its gains are attributed to the reward.
+:::

@@ -1,0 +1,338 @@
+# 8. Parameter-Efficient Fine-Tuning (LoRA) {#8-lora requires="1 5.5"}
+<!-- type: content -->
+
+Full fine-tuning updates **all** parameters. For a 70B model:
+
+- Weights: ~140 GB (in BF16)
+- Gradients: another ~140 GB
+- Adam optimizer states: another ~280 GB
+- **Total: ~560 GB**
+
+::: lecture
+Adam keeps two numbers per parameter, the running averages of the gradient and of its square, hence twice the size of the weights. These figures are a lower bound: mixed-precision training usually also keeps a 32-bit copy of the weights and 32-bit optimizer states, and the activations stored for the backward pass come on top. Fine-tuning a large model in full therefore needs a cluster, even when the training data is small.
+:::
+
+## LoRA: target matrices and delta weights
+<!-- type: content -->
+
+For a matrix we want to adapt, such as a transformer weight $W \in \mathbb{R}^{d \times d}$, we keep the base model frozen and add a correction term:
+
+$$W' = W + \Delta W$$
+
+The original weights stay fixed. We only learn the small update $\Delta W$.
+
+. . .
+
+LoRA keeps $W$ frozen and constrains the shape of $\Delta W$, for a few chosen matrices.
+
+## LoRA (Low-Rank Adaptation)
+<!-- type: content -->
+
+Instead of learning a dense update $\Delta W \in \mathbb{R}^{d \times d}$ directly, we factorize it as a low-rank product:
+
+$$\Delta W = B A, \quad B \in \mathbb{R}^{d \times r},\ A \in \mathbb{R}^{r \times d}, \quad r \ll d$$
+
+Trainable parameters: $2dr$ instead of $d^2$.
+
+. . .
+
+After training, the adapter can be **merged** back into the base weights ($W \leftarrow W + \Delta W$) at zero inference cost, or kept separate for easy swapping.
+
+::: lecture
+LoRA was introduced by [Hu et al. (2021)](https://www.alphaxiv.org/abs/2106.09685). The bet is that the update needed to adapt a pre-trained model has a low intrinsic rank, even if the weights themselves do not. With $d = 4096$ and $r = 8$, an adapter has $65{,}536$ parameters where the full matrix has about 16.8 million, a ratio of 256. The matrix $B$ is initialised at zero, so that $\Delta W = 0$ at the start and training starts exactly from the pre-trained model; the update is scaled by $\alpha / r$, which keeps the same learning rate meaningful across ranks.
+:::
+
+## LoRA implementation
+<!-- type: content -->
+
+::: slides
+```python
+class LoRALinear(nn.Module):
+    def __init__(self, original, rank=8, alpha=16):
+        super().__init__()
+        self.original = original
+        self.original.weight.requires_grad_(False)  # freeze
+        d_out, d_in = original.weight.shape
+        self.scaling = alpha / rank
+        self.lora_A = nn.Parameter(torch.randn(rank, d_in) * 0.01)
+        self.lora_B = nn.Parameter(torch.zeros(d_out, rank))
+
+    def forward(self, x):
+        return self.original(x) + (x @ self.lora_A.T @ self.lora_B.T) * self.scaling
+
+    def merge(self):
+        """Fold LoRA into original weights (zero inference overhead)."""
+        self.original.weight.data += self.scaling * (self.lora_B @ self.lora_A)
+        return self.original
+```
+:::
+
+```{python}
+#| eval: true
+#| class-source: hide-on-slides
+class LoRALinear(nn.Module):
+    def __init__(self, original, rank=8, alpha=16):
+        super().__init__()
+        self.original = original
+        self.original.weight.requires_grad_(False)  # freeze
+        d_out, d_in = original.weight.shape
+        self.scaling = alpha / rank
+        self.lora_A = nn.Parameter(torch.randn(rank, d_in) * 0.01)
+        self.lora_B = nn.Parameter(torch.zeros(d_out, rank))
+
+    def forward(self, x):
+        return self.original(x) + (x @ self.lora_A.T @ self.lora_B.T) * self.scaling
+
+    def merge(self):
+        """Fold LoRA into original weights (zero inference overhead)."""
+        self.original.weight.data += self.scaling * (self.lora_B @ self.lora_A)
+        return self.original
+
+d = 4096
+orig = nn.Linear(d, d, bias=False)
+for r in [4, 8, 16, 32, 64]:
+    lora = LoRALinear(orig, rank=r)
+    trainable = lora.lora_A.numel() + lora.lora_B.numel()
+    total = orig.weight.numel()
+    print(f"rank={r:3d}: {trainable:>8,} trainable / {total:>12,} total ({trainable/total:.2%})")
+```
+
+## Which matrices to apply LoRA to
+<!-- type: content -->
+
+In a transformer, LoRA is typically applied to the **attention projection matrices** ($W_Q, W_K, W_V, W_O$) and sometimes the MLP layers.
+
+```{python}
+#| eval: true
+#| echo: true
+from peft import LoraConfig, get_peft_model
+from transformers import AutoModelForCausalLM
+
+base_model = AutoModelForCausalLM.from_pretrained("HuggingFaceTB/SmolLM2-135M-Instruct")
+
+lora_config = LoraConfig(
+    r=16,                           # rank
+    lora_alpha=32,                  # scaling factor
+    target_modules=["q_proj", "v_proj"],   # apply to Q and V projections
+    lora_dropout=0.05,
+    bias="none",
+)
+
+model = get_peft_model(base_model, lora_config)
+model.print_trainable_parameters()
+```
+
+::: lecture
+The original LoRA paper adapted only $W_Q$ and $W_V$, the choice shown here. Later practice, starting with QLoRA, applies LoRA to all the linear layers, including those of the MLP, which works better at the same total number of trainable parameters. The `target_modules` are matched by name, so they depend on the architecture: here, the names of the projections in the Llama architecture that SmolLM2 uses.
+:::
+
+## Interview: why does LoRA work? {.interview}
+<!-- type: interview -->
+
+Why can a low-rank update adapt a model of several billion parameters? In LoRA, what are the roles of the rank $r$, of the scaling factor $\alpha$ and of the initialisation $B = 0$?
+
+You double the rank and the results do not change. What does this tell you, and what would you tune instead?
+
+::: answer
+**Why a low rank is enough.** Fine-tuning moves a pre-trained model a short distance, along few directions. [Aghajanyan et al. (2021)](https://www.alphaxiv.org/abs/2012.13255) measured the *intrinsic dimension* of fine-tuning: optimising the parameters within a random subspace of a few hundred to a few thousand dimensions recovers 90% of the performance of full fine-tuning on their classification tasks, and the intrinsic dimension decreases as the pre-trained model gets larger. Post-training mostly changes the behaviour of the model rather than its knowledge (the superficial alignment hypothesis of Section 2), and such changes have a low-rank structure. The counterpoint is on a slide below: when the target requires a lot of new knowledge, the updates of full fine-tuning have a much higher rank, and LoRA learns less.
+
+**The rank.** $r$ bounds the rank of the update of each matrix and sets the number of trainable parameters, $r(d_{\text{in}} + d_{\text{out}})$ per matrix. For Llama 2 7B, with adapters on all the linear layers (per layer, 4 attention matrices of size $4{,}096 \times 4{,}096$ and 3 MLP matrices of size $4{,}096 \times 11{,}008$, over 32 layers) and $r = 16$, this is about 40 million parameters, 0.6% of the model. [Hu et al. (2021)](https://www.alphaxiv.org/abs/2106.09685) found that very small ranks, down to 1, already gave most of the gain in their experiments on GPT-3.
+
+**The initialisation.** With $B = 0$ and $A$ random, $\Delta W = 0$ at the start, so training starts exactly from the pre-trained model. The two factors cannot both be zero: the gradient of $B$ is proportional to $A x$ and that of $A$ to $B^\top$, so with $A = B = 0$ both gradients vanish and training never starts. One random factor is enough to break this symmetry.
+
+**The scaling.** The update is $\frac{\alpha}{r} BA$. With Adam, the size of a step on each entry is set by the learning rate rather than by the size of the gradient, so the factor $\alpha / r$ acts as a learning-rate multiplier for the adapter. The division by $r$ was meant to spare retuning the learning rate when the rank changes, and Hu et al. simply set $\alpha$ to the first rank they tried; a common convention today is $\alpha = 2r$. [Kalajdzievski (2023)](https://www.alphaxiv.org/abs/2312.03732) argued that the factor $1/r$ shrinks the updates too much at high ranks, so that larger ranks learn more slowly rather than better, and proposed the factor $\alpha / \sqrt r$ (rsLoRA).
+
+**Doubling the rank changes nothing.** This is the usual outcome, and it says that the rank was not the bottleneck: the task needs only a low-rank update, or the limit is elsewhere. With a fixed $\alpha$, doubling $r$ also halves the effective step, which can hide the effect of the extra capacity. The hyperparameters that matter more are:
+
+- the **learning rate**, typically about ten times larger for LoRA than for full fine-tuning;
+- the **target matrices**: adapting all the linear layers, the MLP included, works better than adapting $W_Q$ and $W_V$ only ([Dettmers et al., 2023](https://www.alphaxiv.org/abs/2305.14314));
+- refinements of the parametrisation, such as different learning rates for $A$ and $B$ (LoRA+, [Hayou et al., 2024](https://www.alphaxiv.org/abs/2402.12354)) or a separate magnitude for each column of the weight matrix (DoRA, [Liu et al., 2024](https://www.alphaxiv.org/abs/2402.09353)).
+
+**Going further.** The capacity needed depends on how much information the training signal carries. SFT on a large corpus carries many bits per example, and LoRA falls behind full fine-tuning; reinforcement learning with a scalar reward carries at most a few bits per episode, and LoRA with a very small rank has been reported to match full fine-tuning in RL ([Schulman et al., 2025](https://thinkingmachines.ai/blog/lora/), *LoRA Without Regret*). On the systems side, small adapters make it possible to serve many fine-tuned variants of one base model on the same GPUs, batching requests that use different adapters (S-LoRA, [Sheng et al., 2023](https://www.alphaxiv.org/abs/2311.03285)). The memory budget of LoRA and QLoRA is the subject of the last interview question of Part 1.
+:::
+
+## QLoRA: quantized LoRA
+<!-- type: content -->
+
+Combine quantization with LoRA for even lower memory:
+
+1. Load the model in **4-bit** (NF4 quantization): weights are quantized, not gradients.
+2. Attach LoRA adapters in FP16.
+3. Only the LoRA parameters are trained.
+
+This allows fine-tuning a **65B model on a single 48 GB GPU**.
+
+| Method | Trainable params | Memory (70B) | Quality |
+|--------|:---:|:---:|:---:|
+| Full fine-tuning | 100% | ~560 GB | Best |
+| LoRA (rank 16) | ~0.1% | ~160 GB | Near-full |
+| QLoRA (4-bit + rank 16) | ~0.1% | ~40 GB | Close to LoRA |
+
+::: lecture
+QLoRA was introduced by [Dettmers et al. (2023)](https://www.alphaxiv.org/abs/2305.14314). The frozen weights are stored in 4 bits and converted back to 16 bits on the fly for each matrix product; gradients flow through them to the adapters, which stay in 16 bits. NF4 (4-bit NormalFloat) places its 16 levels at the quantiles of a normal distribution, which matches the distribution of trained weights. The memory figures of the table are orders of magnitude: with LoRA, most of the memory goes to the frozen weights, about 140 GB in 16 bits and 35 GB in 4 bits for a 70B model.
+:::
+
+## In SFT, LoRA learns less and forgets less
+<!-- type: content -->
+
+- On hard targets (code, math with lots of data), full fine-tuning learns more than LoRA ([Biderman et al., 2024](https://www.alphaxiv.org/abs/2405.09673)).
+- But LoRA **forgets less** of the base model's abilities: the low-rank update is a strong regularizer.
+- Adapters are small files (a few MB): one base model can serve many adapters, swapped per request.
+
+::: lecture
+The study of [Biderman et al. (2024)](https://www.alphaxiv.org/abs/2405.09673) also measured the rank of the updates learned by full fine-tuning on these targets, and found it 10 to 100 times higher than the ranks typically used with LoRA. For the light adaptations of post-training, such as a format, a tone or a narrow task, LoRA is usually enough; for teaching a new domain from a large corpus, it is not.
+:::
+
+## LoRA in RL
+<!-- type: content -->
+
+An RL answer carries a few bits (one reward), an SFT answer a few bits per token: RL needs far less capacity.
+
+- Rank-1 LoRA matches full fine-tuning in RL on math ([Schulman et al., 2025](https://thinkingmachines.ai/blog/lora/), Llama-3.1-8B and Qwen3-8B).
+- TinyLoRA: **13 parameters** trained with RL bring Qwen2.5 to 91% on GSM8K; SFT needs updates 100 to 1000 times larger ([Morris et al., 2026](https://www.alphaxiv.org/abs/2602.04118)).
+
+. . .
+
+- The reference model comes for free: $\pi_{\text{ref}}$ is the base model with the adapter switched off.
+
+. . .
+
+[Yin et al. (2025)](https://www.alphaxiv.org/abs/2512.23165) compare the variants of LoRA in RL. On R1-Distill-Qwen-1.5B, at 40.5 before RL: DoRA 46.6, full 44.9, LoRA 42.5, rank-1 LoRA 40.5, PiSSA 0.2.
+
+::: lecture
+The argument of [Schulman et al.](https://thinkingmachines.ai/blog/lora/) (2025, *LoRA Without Regret*, Thinking Machines) is information-theoretic. Policy-gradient learning is driven by the advantage, about one number per answer, so training on 10,000 MATH problems with 32 answers each gives at most about 320,000 bits, while a rank-1 adapter of Llama-3.1-8B already has 3 million parameters. The same study gives practical rules that hold for SFT and RL: apply LoRA to all the layers, the MLP included, since attention-only LoRA underperforms; use a learning rate about 10 times larger than for full fine-tuning; and avoid very large batches, which hurt LoRA more than full fine-tuning. In SFT, LoRA matches full fine-tuning as long as the dataset fits in the capacity of the adapter, which is the regime of the previous slide.
+
+The free reference matters for memory: RLHF and GRPO need the policy and the reference, and DPO needs the reference too. With a full fine-tuning, these are two copies of the model; with LoRA, the reference is the same weights with the adapter disabled, which is what TRL does for its GRPO and DPO trainers. The same property makes LoRA attractive for training services: the Tinker API of Thinking Machines trains only LoRA adapters, so that many runs, RL included, share the same base model on the same GPUs.
+
+The comparison of [Yin et al. (2025)](https://www.alphaxiv.org/abs/2512.23165) trains DeepSeek-R1-Distill-Qwen-1.5B with DAPO and LoRA of rank 32, averaged over six math benchmarks. The model scores 40.5 before training. DoRA, which learns a separate magnitude for each column, beats full fine-tuning; plain LoRA keeps about half of the gain of full fine-tuning; and the rank-1 LoRA stays at 40.5: in this setting, a distilled reasoning model on competition math, it learns nothing, contrary to the results of Schulman et al. The real failures are PiSSA and MiLoRA (18.0), which initialise the adapter from the singular value decomposition of the weights, along the top or the bottom singular directions; such initialisations help SFT. [Zhu et al. (2025)](https://www.alphaxiv.org/abs/2511.08567) explain why they hurt RL: the updates of RLVR avoid the principal directions of the weights and preserve their spectrum, while SFT modifies them. LoRA is therefore at least as natural for RL as for SFT, but the variants designed for SFT do not carry over.
+:::
+
+::: {.lecture .notebook}
+## Lab: LoRA {#lab-lora .lab}
+
+Full fine-tuning updates every parameter. **LoRA** adds tiny **low-rank matrices** alongside the frozen original weights:
+$$W' = W + \frac{\alpha}{r} \cdot \underbrace{B}_{d \times r} \underbrace{A}_{r \times d}, \quad r \ll d$$
+
+Only $A$ and $B$ are trained. After training, they can be **merged back** into $W$, with zero overhead at inference.
+
+### LoRA from scratch
+
+The same layer as on the slides, which also freezes the bias of the original layer, on a matrix of the size of BERT-base.
+
+```{python}
+class LoRALinear(nn.Module):
+    def __init__(self, original: nn.Linear, rank: int = 8, alpha: int = 16):
+        super().__init__()
+        self.original = original
+        self.original.weight.requires_grad_(False)    # freeze original
+        if self.original.bias is not None:
+            self.original.bias.requires_grad_(False)
+        d_out, d_in = original.weight.shape
+        self.scaling = alpha / rank
+        self.lora_A  = nn.Parameter(torch.randn(rank, d_in) * 0.01)
+        self.lora_B  = nn.Parameter(torch.zeros(d_out, rank))   # B=0 → ΔW=0 at init
+
+    def forward(self, x):
+        return self.original(x) + (x @ self.lora_A.T @ self.lora_B.T) * self.scaling
+
+    def merge(self) -> nn.Linear:
+        self.original.weight.data += self.scaling * (self.lora_B @ self.lora_A)
+        return self.original
+
+# Show savings for a d=768 matrix (e.g. BERT-base)
+d = 768
+orig = nn.Linear(d, d, bias=False)
+print(f"{'Rank':<6} {'Trainable':>12} {'% of total':>12} {'Compression':>12}")
+print("-" * 46)
+for r in [4, 8, 16, 32, 64]:
+    lora = LoRALinear(orig, rank=r)
+    t    = lora.lora_A.numel() + lora.lora_B.numel()
+    tot  = orig.weight.numel() + t
+    print(f"{r:<6} {t:>12,} {t/tot:>11.2%} {tot/t:>11.0f}x")
+```
+
+### LoRA with PEFT (recommended)
+
+```{python}
+from peft import LoraConfig, get_peft_model
+
+base = AutoModelForCausalLM.from_pretrained(BASE_MODEL, dtype=torch.bfloat16)
+
+lora_config = LoraConfig(
+    r=16,
+    lora_alpha=32,
+    target_modules=["q_proj", "v_proj"],   # apply LoRA to Q and V attention projections
+    lora_dropout=0.05,
+    bias="none",
+)
+
+lora_model = get_peft_model(base, lora_config)
+lora_model.print_trainable_parameters()
+```
+
+### Training with LoRA
+
+We train the base model with LoRA on the SFT dataset, and compare with the full fine-tuning of the SFT part.
+
+```{python}
+from trl import SFTTrainer, SFTConfig
+
+lora_model = lora_model.to(device)
+
+lora_config_train = SFTConfig(
+    output_dir="/tmp/lora_smollm",
+    num_train_epochs=20,
+    per_device_train_batch_size=4,
+    gradient_accumulation_steps=2,
+    learning_rate=5e-4,
+    warmup_steps=10,
+    logging_steps=20,
+    save_strategy="no",
+    bf16=(device != "cpu"),
+    report_to="none",
+    max_length=256,
+)
+
+lora_trainer = SFTTrainer(
+    model=lora_model,
+    args=lora_config_train,
+    train_dataset=sft_dataset,
+    processing_class=sft_tokenizer,
+)
+
+print("Starting LoRA fine-tuning...")
+lora_result = lora_trainer.train()
+print(f"Done. Final loss: {lora_result.training_loss:.4f}")
+```
+
+```{python}
+# Compare loss curves: full SFT vs LoRA
+def get_curve(history):
+    return [x["step"] for x in history if "loss" in x], [x["loss"] for x in history if "loss" in x]
+
+sft_s,  sft_l  = get_curve(sft_history)
+lora_s, lora_l = get_curve(lora_trainer.state.log_history)
+
+plt.figure(figsize=(8, 3))
+plt.plot(sft_s,  sft_l,  label="Full SFT (all params)")
+plt.plot(lora_s, lora_l, label=f"LoRA SFT ({100 * sum(p.numel() for p in lora_model.parameters() if p.requires_grad) / sum(p.numel() for p in lora_model.parameters()):.2f}% of the parameters)", linestyle="--")
+plt.xlabel("Step"); plt.ylabel("Loss")
+plt.title("Full SFT vs LoRA: training loss")
+plt.legend(); plt.grid(True, alpha=0.3); plt.tight_layout(); plt.show()
+```
+
+With less than 1% of the parameters trained, the loss of LoRA decreases more slowly than that of full fine-tuning, and stays higher even after twice as many epochs: LoRA learns less. The short factual answers of the dataset are learned all the same, as the test below shows.
+
+### Merging LoRA back into the base weights
+
+```{python}
+# Merge adapter → plain model, zero inference overhead
+merged_model = lora_model.merge_and_unload().to(device).eval()
+print("Type after merge:", type(merged_model).__name__)
+
+# Quick test
+q = "What is the capital of France?"
+print(f"Q: {q}")
+print(f"A: {generate(make_prompt(q), mdl=merged_model, tok=sft_tokenizer)}")
+```
+:::

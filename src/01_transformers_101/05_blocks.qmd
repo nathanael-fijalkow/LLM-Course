@@ -1,0 +1,288 @@
+# 5. Blocks {#5-blocks requires="1.4"}
+<!-- type: content -->
+
+:::: {.columns}
+::: {.column width="55%"}
+A **block** combines MLP (computation) and multi-head attention (communication).
+To define a block we further need:
+
+* layer normalization,
+* residual connections.
+:::
+::: {.column width="45%"}
+![](figs/transformer_block.svg)
+:::
+::::
+
+## The Transformer block
+<!-- type: example -->
+
+```python
+class TransformerBlock(nn.Module):
+    def __init__(self, d_model, num_heads):
+        super().__init__()
+        self.ln1 = nn.LayerNorm(d_model)
+        self.attn = MultiHeadAttention(d_model, num_heads)
+        self.ln2 = nn.LayerNorm(d_model)
+        self.mlp = nn.Sequential(
+            nn.Linear(d_model, 4 * d_model), nn.GELU(),
+            nn.Linear(4 * d_model, d_model),
+        )
+
+    def forward(self, x, mask=None):
+        x = x + self.attn(self.ln1(x), mask=mask)   # communication
+        x = x + self.mlp(self.ln2(x))               # computation
+        return x
+```
+
+::: lecture
+The MLP of a block widens each token vector to $4d_{\text{model}}$ dimensions, applies the activation, and projects back to $d_{\text{model}}$. It is applied to each token separately, as explained in Section 4. Most of the parameters of a Transformer are in these MLPs.
+:::
+
+## Why normalize?
+<!-- type: content -->
+
+Each token vector flows through **dozens of blocks**, and every block adds something to it.
+
+- Its **scale drifts**: entries blow up or collapse as the depth grows.
+- The next layers then see inputs at a scale they were not trained for: the softmax of attention saturates, and the gradients vanish or explode.
+- Training becomes **unstable**, and the learning rate hard to set.
+
+. . .
+
+The fix: before each sub-layer, bring every token vector back to a **standard scale**.
+
+## Layer normalization
+<!-- type: content -->
+
+For each token vector $x \in \mathbb{R}^{d_{\text{model}}}$, layer normalization re-centers and re-scales **across its $d_{\text{model}}$ features**:
+$$\text{LN}(x) = \gamma \odot \frac{x - \mu}{\sqrt{\sigma^2 + \epsilon}} + \beta$$
+
+where $\mu$ and $\sigma^2$ are the mean and variance of the entries of $x$, and $\gamma, \beta$ are learned parameters.
+
+. . .
+
+We wrap every layer with `nn.LayerNorm`: whatever the scale of its input, the sub-layer sees a vector with mean 0 and variance 1, rescaled by $\gamma$ and shifted by $\beta$.
+
+::: lecture
+The learned $\gamma$ and $\beta$, one value per feature, let the model choose the scale and the offset it needs for each feature after the normalization: the normalization fixes the scale of the input of each sub-layer, without forcing every feature to have mean 0 and variance 1. The constant $\epsilon$, typically $10^{-5}$, avoids a division by zero for a constant vector.
+:::
+
+## Remark
+<!-- type: content -->
+
+Each token is normalized **independently**: nothing mixes across positions or batch, so it behaves identically at any sequence length.
+
+::: {.callout-note}
+**Why not BatchNorm?** BatchNorm normalizes across the batch, coupling examples and breaking on variable-length sequences. LayerNorm works within a single token, the natural fit for Transformers. Placing it *before* each sub-layer (**pre-norm**) is the modern default and lets us train very deep stacks.
+:::
+
+::: lecture
+The original Transformer placed the normalization after each residual addition (post-norm). Pre-norm leaves the residual path itself untouched, which keeps the gradients well behaved in deep models. Many recent models replace LayerNorm with RMSNorm, which only re-scales and skips the centering (Part 2).
+:::
+
+## Layer normalization in action
+<!-- type: example -->
+
+Whatever the input scale, the output has zero mean and unit variance per token:
+
+```{python}
+#| eval: true
+x = torch.randn(2, 4) * 5 + 3        # vectors with arbitrary mean/scale
+y = nn.LayerNorm(4)(x)
+print(f"before   -> mean {x.mean():+.2f}, std {x.std():.2f}")
+print(f"after LN -> mean {y.mean():+.2f}, std {y.std():.2f}")
+```
+
+## Residual connections
+<!-- type: content -->
+
+The other key ingredient is the `x = x +` in front of each sub-layer:
+$$x \leftarrow x + \text{Attention}(x), \qquad x \leftarrow x + \text{MLP}(x)$$
+
+. . .
+
+Instead of *replacing* its input, each sub-layer only computes a **correction** that gets added back.
+
+::: lecture
+Residual connections come from computer vision (He et al., 2016). They help in two ways. A block that is not useful yet can stay close to the identity, so adding blocks never makes the model worse at initialization. And the gradient flows back through the additions unchanged, from the loss to the first layers, instead of being multiplied by the Jacobian of every sub-layer. The lab below trains a model without them.
+:::
+
+## A representation of the residual stream
+<!-- type: content -->
+
+![](figs/residual_stream_blocks.svg){fig-align="center"}
+
+## The residual stream
+<!-- type: content -->
+
+The residual connections form a **residual stream** running the full depth of the model.
+
+- Each token carries a vector down this stream.
+- Every block **reads** from the stream, computes something, and **writes** its result back by addition.
+- Information can travel many layers untouched, or be refined step by step.
+
+::: lecture
+This point of view comes from interpretability research (Elhage et al., 2021, *A Mathematical Framework for Transformer Circuits*). Since every block adds its output to the stream, the final vector of a token is the sum of the contributions of all blocks, which can be studied one by one. Part 9 uses it to read what a trained model computes.
+:::
+
+::: {.lecture .notebook}
+## Lab: a Transformer block {#lab-block .lab}
+
+A Transformer block combines the following ingredients:
+
+| Component | Why |
+|-----------|-----|
+| **Multi-head attention** | Multiple attention patterns in parallel |
+| **Feed-forward MLP** | Per-token non-linear computation after attention |
+| **Residual connections** | Gradients flow without degradation through depth |
+| **LayerNorm** | Stable activations at each sub-layer |
+
+This is the *pre-norm* variant (norm before the sub-layer), which is more stable for training. The multi-head attention below computes the same thing as the slides' version, but faster: one linear layer computes the queries, keys and values of all heads at once, and the heads become an extra dimension of the tensors instead of a Python loop.
+
+```{python}
+class MultiHeadAttention(nn.Module):
+    """
+    Multi-head causal self-attention.
+    Runs n_heads attention heads in parallel, then projects their concatenated outputs.
+    """
+    def __init__(self, d_model, n_heads, ctx):
+        super().__init__()
+        assert d_model % n_heads == 0, "d_model must be divisible by n_heads"
+        self.n_heads  = n_heads
+        self.head_dim = d_model // n_heads
+        # Project to Q, K, V in one shot for efficiency
+        self.qkv      = nn.Linear(d_model, 3 * d_model, bias=False)
+        self.proj     = nn.Linear(d_model, d_model,     bias=False)
+        self.scale    = self.head_dim ** -0.5
+        self.register_buffer("mask", torch.tril(torch.ones(ctx, ctx)))
+
+    def forward(self, x):
+        B, T, C = x.shape
+        # Split into Q, K, V and reshape into n_heads heads
+        q, k, v = self.qkv(x).split(C, dim=-1)             # each: (B, T, C)
+        def reshape(t):
+            return t.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+        q, k, v = reshape(q), reshape(k), reshape(v)         # (B, H, T, head_dim)
+        # Scaled dot-product attention for all heads at once
+        scores = (q @ k.transpose(-2, -1)) * self.scale      # (B, H, T, T)
+        scores = scores.masked_fill(self.mask[:T, :T] == 0, float('-inf'))
+        attn   = F.softmax(scores, dim=-1)                   # (B, H, T, T)
+        out    = (attn @ v)                                   # (B, H, T, head_dim)
+        # Merge heads and project
+        out    = out.transpose(1, 2).contiguous().view(B, T, C)
+        return self.proj(out)
+
+
+class TransformerBlock(nn.Module):
+    """
+    One Transformer block: pre-norm, multi-head attention, FFN, residuals.
+    Signature: (B, T, d_model) → (B, T, d_model)
+    """
+    def __init__(self, d_model, n_heads, d_ff, ctx):
+        super().__init__()
+        self.ln1  = nn.LayerNorm(d_model)
+        self.attn = MultiHeadAttention(d_model, n_heads, ctx)
+        self.ln2  = nn.LayerNorm(d_model)
+        self.mlp  = nn.Sequential(
+            nn.Linear(d_model, d_ff), nn.GELU(),
+            nn.Linear(d_ff, d_model),
+        )
+
+    def forward(self, x):
+        x = x + self.attn(self.ln1(x))   # attention sub-layer with residual
+        x = x + self.mlp(self.ln2(x))    # FFN sub-layer with residual
+        return x
+```
+
+```{python}
+class BlockLM(nn.Module):
+    """Language model with a single Transformer block."""
+    def __init__(self, vocab_size, ctx=CONTEXT, d_model=128, n_heads=4, d_ff=1024):
+        super().__init__()
+        self.tok_emb = nn.Embedding(vocab_size, d_model)
+        self.pos_emb = nn.Embedding(ctx, d_model)
+        self.block   = TransformerBlock(d_model, n_heads, d_ff, ctx)
+        self.ln    = nn.LayerNorm(d_model)
+        self.head  = nn.Linear(d_model, vocab_size, bias=False)
+
+    def forward(self, x, y=None):
+        B, T = x.shape
+        pos  = torch.arange(T, device=x.device)
+        h    = self.tok_emb(x) + self.pos_emb(pos)
+        h    = self.block(h)
+        logits = self.head(self.ln(h))
+        loss   = None
+        if y is not None:
+            loss = F.cross_entropy(logits.view(-1, vocab_size), y.view(-1))
+        return logits, loss
+
+
+block_model = BlockLM(vocab_size)
+print(f"BlockLM: {count_params(block_model):,}")
+```
+
+```{python}
+block_history = train_loop(block_model, n_steps=3000, lr=3e-3)
+```
+
+```{python}
+plot_losses(bigram_history, mlp_history, attn_history, block_history,
+            labels=["Bigram", "MLP", "1-head attn", "Transformer block"])
+```
+
+```{python}
+print(generate_chars(block_model, seed_text="DORINE\n", n_chars=400))
+```
+
+### Experiment: the number of heads
+
+Same width $d_{\text{model}} = 128$, so the same number of parameters; the heads split it: 1 head of dimension 128, or 8 heads of dimension 16.
+
+```{python}
+heads_rows, heads_histories = [], []
+for n_heads in [1, 2, 4, 8]:
+    m = BlockLM(vocab_size, n_heads=n_heads)
+    print(f"{n_heads} head(s) of dimension {128 // n_heads:3d} ({count_params(m):,} parameters): ", end="")
+    h = train_loop(m, n_steps=1500, verbose=False)
+    heads_histories.append(h)
+    heads_rows.append({"heads": n_heads, "head dimension": 128 // n_heads, "val loss": h[-1]["val"]})
+print(pd.DataFrame(heads_rows).set_index("heads").round(3).to_string())
+```
+
+Several heads beat a single one at the same cost, and the loss improves steadily from 1 to 8 heads: each head computes its own attention pattern, so one can look at the previous character while another looks at the beginning of the word or at the speaker's name. With many more heads, each would become too narrow to be useful; the best number depends on the width.
+
+### Experiment: ablating the residual connections
+
+With a single block, residual connections matter little. We compare two 4-block models, with and without them.
+
+```{python}
+class TransformerBlockNoResidual(TransformerBlock):
+    def forward(self, x):
+        x = self.attn(self.ln1(x))          # no "+ x"
+        return self.mlp(self.ln2(x))        # no "+ x"
+
+
+class StackLM(nn.Module):
+    def __init__(self, vocab_size, block_class, n_layers=4, d_model=128, n_heads=4, d_ff=512, ctx=CONTEXT):
+        super().__init__()
+        self.tok_emb, self.pos_emb = nn.Embedding(vocab_size, d_model), nn.Embedding(ctx, d_model)
+        self.blocks = nn.Sequential(*[block_class(d_model, n_heads, d_ff, ctx) for _ in range(n_layers)])
+        self.ln, self.head = nn.LayerNorm(d_model), nn.Linear(d_model, vocab_size, bias=False)
+
+    def forward(self, x, y=None):
+        h = self.blocks(self.tok_emb(x) + self.pos_emb(torch.arange(x.shape[1], device=x.device)))
+        logits = self.head(self.ln(h))
+        loss = F.cross_entropy(logits.view(-1, vocab_size), y.view(-1)) if y is not None else None
+        return logits, loss
+
+
+residual_histories = {}
+for name, block_class in [("with residuals", TransformerBlock), ("without residuals", TransformerBlockNoResidual)]:
+    print(f"{name:18}: ", end="")
+    residual_histories[name] = train_loop(StackLM(vocab_size, block_class), n_steps=1500, verbose=False)
+plot_losses(*residual_histories.values(), labels=list(residual_histories), title="4 blocks, with and without residual connections")
+```
+
+Without residual connections, the 4-block model does not train at all in 1,500 steps: it stays at the loss of a model that only knows character frequencies (about 3.2), while the same model with residuals reaches about 1.4. The signal and the gradient must go through every sub-layer, and the token and position information is lost on the way. With residuals, each block only adds an update to a shared stream.
+:::

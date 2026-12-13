@@ -49,20 +49,20 @@ Saunshi et al. (2025) make the comparison precise. On synthetic reasoning tasks,
 | 2025 | HRM (27M), TRM (7M) |
 
 ::: lecture
-The Universal Transformer (Dehghani et al., 2018) shares the weights of one block across depth and decides per position when to stop, with the adaptive computation time of Graves (2016); it is Turing-complete under some assumptions, where a fixed-depth Transformer is not. Giannou et al. (2023) wrote by hand the weights of a looped Transformer of fewer than 13 layers that emulates a general-purpose computer, and Yang et al. (2024) showed that a 1-layer looped block learns in-context learning algorithms as well as a 12-layer model, with less than 10% of its parameters. In 2025, two lines of work scaled the idea in opposite directions: looped language models with billions of parameters trained on hundreds of billions of tokens (Huginn, Ouro), and tiny recursive networks of a few million parameters trained on a thousand puzzles (HRM, TRM). The next slides take one of each in detail.
+The Universal Transformer (Dehghani et al., 2018) shares the weights of one block across depth and decides per position when to stop, with the adaptive computation time of Graves (2016); it is Turing-complete under some assumptions, where a fixed-depth Transformer is not. Giannou et al. (2023) wrote by hand the weights of a looped Transformer of fewer than 13 layers that emulates a general-purpose computer, and Yang et al. (2024) showed that a 1-layer looped block learns in-context learning algorithms as well as a 12-layer model, with less than 10% of its parameters. In 2025, two lines of work scaled the idea in opposite directions: looped language models with billions of parameters trained on hundreds of billions of tokens (Huginn, Geiping et al., 2025; Ouro, Zhu et al., 2025), and tiny recursive networks of a few million parameters trained on a thousand puzzles (HRM, TRM). The next slides take the tiny recursive networks in detail. At equal compute, a looped language model does not beat a deeper standard model: Ouro 1.4B looped 4 times is comparable to Qwen3-4B, but it costs the compute of a 5.6B model, and accuracy drops beyond the number of loops seen in training.
 :::
 
 ## Input injection
 <!-- type: content -->
 
 At every loop, the recurrent block sees the state **and the input again**:
-$$s_i = R(s_{i-1} + e) \qquad \text{rather than} \qquad s_i = R(s_{i-1})$$
+$$s_i = R(s_{i-1} + x) \qquad \text{rather than} \qquad s_i = R(s_{i-1})$$
 
 - Without it, the input fades after many loops, and the iteration drifts beyond the number of loops seen in training.
 - With it, the loop behaves like an algorithm that **rereads its input** at every step.
 
 ::: lecture
-In the plain weight-tied form, the input only enters through the initial state, $s_0 = e$, and nothing reminds the block of it later. Yang et al. (2024) observed that such models "quickly diverge after the trained loop iterations", while adding the input at every loop gives a stable fixed point far beyond them. Huginn concatenates the state and the input and maps them back to the width of the model with a learned adapter, which its authors found necessary for a stable iteration; the tiny recursive models of the next slides add the input to the state. Input injection also makes the initial state unimportant: Huginn starts from a random state.
+In the plain weight-tied form, the input $x$ only enters through the initial state, $s_0 = x$, and nothing reminds the block of it later. Yang et al. (2024) observed that such models "quickly diverge after the trained loop iterations", while adding the input at every loop gives a stable fixed point far beyond them. Huginn concatenates the state and the input and maps them back to the width of the model with a learned adapter, which its authors found necessary for a stable iteration; the tiny recursive models of the next slides add the input to the state. Input injection also makes the initial state unimportant: Huginn starts from a random state.
 :::
 
 ## Training a looped model
@@ -70,42 +70,14 @@ In the plain weight-tied form, the input only enters through the initial state, 
 
 - Backpropagating through $r$ loops costs memory and time proportional to $r$.
 - **Truncated backpropagation**: run most loops without gradient, and backpropagate through the last $k$ only.
-- **Random depth**: draw the number of loops at each training step, so that the model works for any $r$ at test time.
+- **Random depth**: randomly sample the number of loops at each training step, so that the model works for any $r$ at test time.
 
 . . .
 
 Recurrence is fragile: normalize after each sub-layer, and lower the learning rate.
 
 ::: lecture
-Truncated backpropagation is the same trick as for recurrent networks: the loops before the last $k$ are run in inference mode, and their effect on the final state is treated as a constant. Huginn draws the number of loops of each training step from a heavy-tailed distribution with a mean of 33, and backpropagates through the last 8 loops only, so that the memory does not depend on the number of loops. Training with a single fixed number of loops makes the model specialize to it: the lab shows a model trained with 6 loops that fails with any other number. Stability is a real difficulty at scale: Huginn's first two training runs failed (the hidden states of all tokens collapsed, then the model learned to ignore the recurrent state), and the third succeeded with a normalization before and after each sub-layer and a lower learning rate; Ouro reduced its number of loops from 8 to 4 after loss spikes.
-:::
-
-## Huginn: a looped language model
-<!-- type: content -->
-
-Geiping et al. (2025): prelude of 2 layers, **recurrent core of 4 layers**, coda of 2 layers; 3.5B parameters.
-
-Trained on **800B tokens** of text, with a **random number of loops** at each training step (33 on average), backpropagating through the last 8 only.
-
-![](figs/huginn_recurrence.svg){fig-align="center"}
-
-::: lecture
-At each training step, the number of loops is drawn at random, from a heavy-tailed distribution with mean 33 and median 29, the same for the whole batch; the gradient goes through the last 8 loops only, so that the memory does not depend on the number of loops. The 800B tokens are the pretraining data (about 795B were actually used), on 4,096 AMD GPUs of the Frontier supercomputer. At 32 loops its effective depth is $2 + 4 \times 32 + 2 = 132$ layers. The figure evaluates the same weights with more and more loops: accuracy rises steeply up to 8 or 16 loops and then saturates, at a level the authors find roughly comparable to OLMo-7B. The saturation point depends on the task: HellaSwag needs about 8 loops, while GSM8K keeps improving up to 32 or 64 (34.8% with chain of thought at 32 loops, and 0% with a single loop). Looped models also get some features for free: a token can stop early when its state stops changing (the distance between successive states is a natural halting criterion), and the state of the previous token can warm-start the next one.
-:::
-
-## Looped language models
-<!-- type: content -->
-
-- Ouro 1.4B, looped 4 times, is "comparable to Qwen3-4B": but 4 loops of 1.4B cost the compute of a **5.6B** model.
-- At **equal compute**, a deeper standard model wins.
-- Beyond the trained depth, accuracy **drops**: Ouro 2.6B Thinking on AIME 2025, 50.3% at 4 loops, 24.3% at 8.
-
-. . .
-
-Looping trades parameters for compute: worth it when **memory** or **data** is the bottleneck, and for tasks that need **depth**.
-
-::: lecture
-Comparisons at equal parameters flatter looped models, since they spend more compute per token: the authors of Loopie (2026) argue that Huginn at 32 loops should be compared with a 112B-parameter model. In its appendix, Ouro trains standard and looped models from 53M to 1.36B parameters on 20B tokens: a standard model with $t$ times more layers beats the looped model with $t$ loops in every run, with a gap that grows with the number of loops and shrinks with the size of the model. Looped models also suffer from **overthinking**: more loops than in training can turn a correct answer into a wrong one, which is why Ouro learns an exit gate that decides how many loops each token needs. Their advantages are elsewhere: fewer parameters to store and to serve, better use of a limited amount of data, and an advantage on tasks that compose several facts or steps.
+Truncated backpropagation is the same trick as for recurrent networks: the loops before the last $k$ are run in inference mode, and their effect on the final state is treated as a constant. Huginn randomly samples the number of loops of each training step from a heavy-tailed distribution with a mean of 33, and backpropagates through the last 8 loops only, so that the memory does not depend on the number of loops. Training with a single fixed number of loops makes the model specialize to it: the lab shows a model trained with 6 loops that fails with any other number. Stability is a real difficulty at scale: Huginn's first two training runs failed (the hidden states of all tokens collapsed, then the model learned to ignore the recurrent state), and the third succeeded with a normalization before and after each sub-layer and a lower learning rate; Ouro reduced its number of loops from 8 to 4 after loss spikes.
 :::
 
 ## Small data, hard puzzles
@@ -115,7 +87,6 @@ Sudoku-Extreme, Maze-Hard ($30 \times 30$), ARC-AGI: **1,000 training examples**
 
 - Input $x$: the grid as a sequence of tokens (81 for a Sudoku).
 - Output: the whole solution grid, all cells **in parallel**, not token by token.
-- Trained from scratch on each task, with data augmentation.
 
 . . .
 
@@ -125,30 +96,17 @@ LLMs with chain of thought (DeepSeek R1, o3-mini) solve **0%** of Sudoku-Extreme
 Sudoku-Extreme gathers hard Sudokus that need on average 22 backtracks with a classical solver; Maze-Hard asks for the shortest path in $30 \times 30$ mazes whose solution is longer than 110 steps; ARC-AGI is a benchmark of visual puzzles, each defined by two or three examples of input and output grids. The models of the next slides are trained from scratch, on each task separately, on about a thousand examples multiplied by augmentations: 1,000 shufflings of digits, rows and columns that preserve the rules for each Sudoku, rotations, reflections and colour permutations for ARC. They predict all the cells of the output at once, in a single pass, and the question is how much computation they can do in that pass.
 :::
 
-## HRM, the ancestor
+## TRM: the Tiny Recursive Model
 <!-- type: content -->
 
-The Hierarchical Reasoning Model (Wang et al., 2025): two 4-layer Transformers, 27M parameters.
-
-![](figs/hrm_circuit.svg){fig-align="center"}
-
-Gradient through the last call of each module only, justified by a fixed-point argument.
-
-::: lecture
-HRM is presented as inspired by the brain, with a slow and a fast recurrent module. In the figure, the fast module $f_L$ updates $z_L$ $n$ times, reading $x$ and the current $z_H$; then the slow module $f_H$ updates $z_H$ once from $z_L$; this cycle is repeated $T$ times, and the output head reads $z_H$. HRM uses $n = T = 2$ (its own paper swaps the two letters): one forward pass alternates two updates of $z_L$ and one of $z_H$, twice, that is 6 calls of 4-layer networks. Only the last call of each module receives a gradient. The justification comes from deep equilibrium models: if the recurrence reached a fixed point $z^* = F(z^*)$, the implicit function theorem would give its gradient, and keeping the first term of the series $(I - J_F)^{-1} = I + J_F + J_F^2 + \dots$ gives the gradient of the last call only. HRM also introduced the outer loop that TRM keeps, deep supervision, and learned when to stop with Q-learning. Its results surprised: a 27M model trained on 1,000 examples beat large reasoning LLMs on these benchmarks, with 55.0% on Sudoku-Extreme, 74.5% on Maze-Hard and 40.3% on ARC-AGI-1.
-:::
-
-## TRM: a simpler reading of HRM
-<!-- type: content -->
-
-The Tiny Recursive Model (Jolicoeur-Martineau, 2025): $z_H$ becomes the **current answer** $y$, $z_L$ a **latent scratchpad** $z$.
+Jolicoeur-Martineau (2025), a simplification of HRM (Wang et al., 2025). Two states: the **current answer** $y$ and a **latent scratchpad** $z$.
 
 ![](figs/trm_circuit.svg){fig-align="center"}
 
 **One** tiny network $f$ (2 layers, 7M parameters). $x$ enters only the update of $z$: this tells $f$ which of the two it is computing.
 
 ::: lecture
-TRM keeps what works in HRM and removes the rest. Decoding the two states of HRM with the output head shows that $z_H$ is already an almost correct solution, while $z_L$ decodes to nonsense: $z_H$ is the answer being refined, $z_L$ is a working memory. TRM renames them $y$ and $z$ and drops the biological story, the second network, the fixed-point theorem and the Q-learning. Both states are needed: without $z$, the model would forget how it reached its current answer (the latent plays the role of a chain of thought), and without $y$, it would have to store the answer inside $z$. With a single state, accuracy on Sudoku-Extreme drops from 87.4% to 71.9%.
+The Hierarchical Reasoning Model (HRM, Wang et al., 2025) uses two 4-layer Transformers, 27M parameters in total, presented as a fast and a slow module inspired by the brain: the fast one updates a state $z_L$ several times, reading the input and a second state $z_H$, then the slow one updates $z_H$ from $z_L$, and the output head reads $z_H$. Only the last call of each module receives a gradient, justified by a fixed-point argument. HRM also introduced deep supervision (below), and its results surprised: a 27M model trained on 1,000 examples beat large reasoning LLMs on these benchmarks, with 55.0% on Sudoku-Extreme, 74.5% on Maze-Hard and 40.3% on ARC-AGI-1. TRM keeps what works in HRM and removes the rest. Decoding the two states of HRM with the output head shows that $z_H$ is already an almost correct solution, while $z_L$ decodes to nonsense: $z_H$ is the answer being refined, $z_L$ is a working memory. TRM renames them $y$ and $z$ and drops the biological story, the second network, the fixed-point theorem and the Q-learning. Both states are needed: without $z$, the model would forget how it reached its current answer (the latent plays the role of a chain of thought), and without $y$, it would have to store the answer inside $z$. With a single state, accuracy on Sudoku-Extreme drops from 87.4% to 71.9%.
 :::
 
 ## One step of TRM
@@ -328,7 +286,7 @@ The model trained with exactly 6 loops only works with 6: its weights have speci
 
 ### A tiny recursive model
 
-TRM on the same task, with the same blocks: an answer $y$ and a scratchpad $z$ per position, $n = 2$ latent updates and $T = 2$ cycles per supervision step (the first without gradient), and $N_{\text{sup}} = 4$ supervision steps with $(y, z)$ detached between them. The halting head $q$ is trained to predict whether the whole list is correct.
+TRM on the same task, with the same blocks: an answer $y$ and a scratchpad $z$ per position, $n = 2$ latent updates and $T = 2$ cycles per supervision step (the first without gradient), and $N_{\text{sup}} = 4$ supervision steps with $(y, z)$ detached between them. The halting head $q$ is trained to predict whether the whole list is correct. Training is clipped and uses a smaller learning rate than the looped models: without them, some random seeds never learn.
 
 ```{python}
 class TinyRecursive(nn.Module):
@@ -364,16 +322,18 @@ class TinyRecursive(nn.Module):
 torch.manual_seed(0)
 t0 = time.time()
 trm = TinyRecursive().to(DEVICE)
-opt = torch.optim.AdamW(trm.parameters(), lr=2e-3)
+opt = torch.optim.AdamW(trm.parameters(), lr=1e-3)
 N_SUP = 4
-for _ in range(700):
+for _ in range(1000):
     succ, target = list_batch(256)
     y, z = trm.start(succ)
     for _ in range(N_SUP):                           # deep supervision
         (y, z), logits, q = trm.deep_recursion(trm.embed(succ), y, z)
         solved = (logits.argmax(-1) == target).all(-1).float()
         loss = F.cross_entropy(logits.flatten(0, 1), target.flatten()) + F.binary_cross_entropy_with_logits(q, solved)
-        opt.zero_grad(); loss.backward(); opt.step()
+        opt.zero_grad(); loss.backward()
+        torch.nn.utils.clip_grad_norm_(trm.parameters(), 1.0)         # deep supervision is unstable without it
+        opt.step()
 print(f"TRM: {sum(p.numel() for p in trm.parameters()):,} parameters, trained in {time.time() - t0:.0f} s")
 ```
 

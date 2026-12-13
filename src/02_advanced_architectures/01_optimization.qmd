@@ -80,7 +80,7 @@ $$\theta_{t+1} = \theta_t - \eta\, \nabla \mathcal{L}(\theta_t)$$
 
 . . .
 
-Simplest case: an axis-aligned quadratic, with curvatures $\lambda_1 \le \lambda_2$:
+Simplest case: an axis-aligned quadratic, whose Hessian has eigenvalues $\lambda_1 \le \lambda_2$:
 $$\begin{aligned} \mathcal{L}(x, y) &= \tfrac12 \left(\lambda_1 x^2 + \lambda_2 y^2\right) \\ \nabla \mathcal{L}(x, y) &= (\lambda_1 x,\ \lambda_2 y) \end{aligned}$$
 
 . . .
@@ -89,7 +89,7 @@ Each step multiplies each coordinate **separately** by a fixed factor:
 $$x_{t+1} = (1 - \eta \lambda_1)\, x_t, \qquad y_{t+1} = (1 - \eta \lambda_2)\, y_t$$
 
 ::: lecture
-Gradient descent goes back to Cauchy (1847). Near a minimum $\theta^*$, any smooth loss looks like a quadratic $\frac12 (\theta - \theta^*)^\top H (\theta - \theta^*)$, so the quadratic case tells us what to expect. The axis-aligned case is not a restriction: in the basis of the eigenvectors of the Hessian $H$, every quadratic takes this form, the curvatures $\lambda_i$ are the eigenvalues of $H$, and the update multiplies the coordinate along the $i$-th eigenvector by $1 - \eta\lambda_i$. After $t$ steps, $x_t = (1 - \eta\lambda_1)^t x_0$ and $y_t = (1 - \eta\lambda_2)^t y_0$.
+Gradient descent goes back to Cauchy (1847). Near a minimum $\theta^*$, any smooth loss looks like a quadratic $\frac12 (\theta - \theta^*)^\top H (\theta - \theta^*)$, so the quadratic case tells us what to expect. The axis-aligned case is not a restriction: in the basis of the eigenvectors of the Hessian $H$, every quadratic takes this form, the $\lambda_i$ are the eigenvalues of $H$ (the curvatures along its eigenvectors), and the update multiplies the coordinate along the $i$-th eigenvector by $1 - \eta\lambda_i$. After $t$ steps, $x_t = (1 - \eta\lambda_1)^t x_0$ and $y_t = (1 - \eta\lambda_2)^t y_0$.
 :::
 
 ## Gradient descent: step size and conditioning
@@ -97,7 +97,7 @@ Gradient descent goes back to Cauchy (1847). Near a minimum $\theta^*$, any smoo
 
 Each coordinate is multiplied by $1 - \eta\lambda_i$ at every step.
 
-- **Stable** (the iterates converge instead of blowing up) only if $|1 - \eta\lambda_i| < 1$ for both: $\eta < 2 / \lambda_2$. The **steep** direction limits the step.
+- **Stable** (the iterates converge) only if $|1 - \eta\lambda_i| < 1$ for both: $\eta < 2 / \lambda_2$. The **steep** direction limits the step.
 
 . . .
 
@@ -111,7 +111,7 @@ Next slide: $\lambda_1 = 1$ and $\lambda_2 = 25$, so $\eta < 0.08$, and at best 
 If $\eta\lambda_2 > 2$, the factor $1 - \eta\lambda_2$ is below $-1$: each step overshoots the minimum along $y$ and lands farther away on the other side, and the iterates diverge. If $\eta\lambda_2$ is between 1 and 2, the factor is negative but smaller than 1 in absolute value: the iterates zigzag across the valley and still converge. The best constant step balances the two directions: it makes the factors of $x$ and $y$ equal in absolute value, $1 - \eta\lambda_1 = -(1 - \eta\lambda_2)$, hence $\eta = 2/(\lambda_1 + \lambda_2)$ and the factor $(\lambda_2 - \lambda_1)/(\lambda_2 + \lambda_1) = (\kappa - 1)/(\kappa + 1)$. It is close to 1 when $\kappa$ is large: with $\kappa = 25$, dividing the error by $10^6$ takes 173 steps. In dimension $d$, the same holds with $\lambda_{\min}$ and $\lambda_{\max}$, the extreme eigenvalues of the Hessian, and $\kappa = \lambda_{\max} / \lambda_{\min}$. The Hessians of neural networks have condition numbers in the thousands or more: their spectrum has a few very large eigenvalues and a bulk of small ones. This is why the rest of the section is about methods that do better than plain gradient descent on badly conditioned problems.
 :::
 
-## Gradient descent, animated
+## Gradient descent on the 2D quadratic
 <!-- type: example -->
 
 ::: {.slides .lecture}
@@ -141,7 +141,7 @@ The valley has curvatures 1 and 25, so $\kappa = 25$. With the best constant ste
 ## Stochastic gradient descent
 <!-- type: content -->
 
-The loss is an average over the data:
+The loss is an average over the whole training data:
 
 $$\mathcal{L}(\theta) = \frac1N \sum_{i=1}^N \ell_i(\theta)$$
 
@@ -149,14 +149,27 @@ SGD replaces its gradient by the average gradient on a random **mini-batch** $B$
 
 . . .
 
-- **Unbiased**, with a variance proportional to $1/|B|$, for $|B|$ examples per step instead of $N$.
-- With a constant $\eta$, the iterates **do not converge**: they wander around the minimum, and the larger $\eta / |B|$, the farther from it they stay.
+- **Unbiased**, with a variance proportional to $1/|B|$.
+- **Cheap**: each step costs $|B|$ examples instead of $N$, but it is **noisy**.
 
 ::: lecture
-For a language model, $N$ is the number of tokens of the training set, trillions of them, so the exact gradient is out of the question: every method of this section is used with mini-batch gradients. The noise has a cost and a benefit. The cost is the noise floor: near the minimum, the gradient is small but its estimate is not, so a constant learning rate keeps the weights moving in a region whose size is proportional to $\eta$ and to the variance of the estimate. Robbins and Monro (1951) showed that a decreasing step size with $\sum_t \eta_t = \infty$ and $\sum_t \eta_t^2 < \infty$, such as $\eta_t \propto 1/t$, converges anyway; in practice, large models use a learning rate schedule that decays at the end of training (Part 4). The benefit is speed: early in training, when the iterates are far from any minimum, a noisy step on 1,000 examples makes almost as much progress as an exact step on a billion. The noise is also often credited with steering the iterates towards flatter regions of the landscape, which tend to generalize better, a much debated question.
+For a language model, $N$ is the number of tokens of the training set, trillions of them, so the exact gradient is out of the question: every method of this section is used with mini-batch gradients. The noise has a cost, the noise floor of the next slide, and a benefit, which is speed: early in training, when the iterates are far from any minimum, a noisy step on 1,000 examples makes almost as much progress as an exact step on a billion. The noise is also often credited with steering the iterates towards flatter regions of the landscape, which tend to generalize better, a much debated question.
 :::
 
-## SGD, animated
+## SGD: the noise floor
+<!-- type: content -->
+
+With a constant $\eta$, the iterates **do not converge**:
+
+- At the minimum, the gradient on all the data is 0, but the gradient on a batch is not: every step still moves the weights.
+- They wander around the minimum, and the loss stops decreasing at a level above its minimum: the **noise floor**.
+- The noise floor is higher when $\eta / |B|$ is larger. A **decaying** $\eta$ lowers it.
+
+::: lecture
+Near the minimum, the gradient is small but its estimate on a batch is not, so a constant learning rate keeps the weights moving in a region whose size grows with $\eta$ and with the variance of the estimate, which is proportional to $1/|B|$. The loss, averaged over this region, stays above its minimum: this gap is the noise floor, visible on the next slide as the level where the loss curve of SGD stops going down. Robbins and Monro (1951) showed that a decreasing step size with $\sum_t \eta_t = \infty$ and $\sum_t \eta_t^2 < \infty$, such as $\eta_t \propto 1/t$, converges anyway; in practice, large models use a learning rate schedule that decays at the end of training (Part 4).
+:::
+
+## SGD on linear regression with noisy data
 <!-- type: example -->
 
 ::: {.slides .lecture}
@@ -192,7 +205,7 @@ def optim_sgd_trace():
     sc = opt_scene("least squares on 200 noisy examples", f, box, fmin + np.geomspace(0.005, 20, 15), runs, (-4, 1), minima=[tuple(w_star)])
     steps = [dict(n=[0, 0, 0, 0], text="Linear regression with two weights on noisy data (y = w · x + noise): the loss is an average over 200 examples."),
              dict(n=[151, 0, 0, 0], text="Gradient descent computes the exact gradient, on all 200 examples, at every step."),
-             dict(n=[151, 151, 0, 0], text="SGD estimates it on one random example: each step is 200 times cheaper, but noisy. With a constant η, it does not converge."),
+             dict(n=[151, 151, 0, 0], text="SGD estimates it on one random example: each step is 200 times cheaper, but noisy. With a constant η, it does not converge: its loss stops decreasing at a level set by the noise, the noise floor."),
              dict(n=[151, 0, 151, 0], text="A batch of 16 divides the variance of the estimate by 16: the noise floor is lower than with one example."),
              dict(n=[151, 0, 0, 151], text="One example per step again, the same ones as before, with a decaying η: the noise floor goes down.")]
     return dict(scenes=[sc], steps=[dict(scene=0, **s) for s in steps])
@@ -243,27 +256,27 @@ This is the direction where gradient descent is slow: along the floor of a valle
 ## Momentum in a narrow valley
 <!-- type: content -->
 
-A valley that goes down along $x$ and is narrow across $y$, seen from above. To go down the valley as fast as the heavy ball, gradient descent needs a **10 times larger** step:
+A valley that goes down along $x$ and is narrow across $y$, seen from above. With the **same step** $\eta$, gradient descent needs **7 times more steps** to go as far as the heavy ball:
 
 ![](figs/momentum_valley.svg){fig-align="center"}
 
 ::: lecture
-The valley is $f(x, y) = -x + \frac12 y^2$, and both balls start near a wall. With $\eta = 0.19$ and $\beta = 0.9$, the heavy ball reaches the speed $0.19 / (1 - \beta) = 1.9$ along the valley (it is slower at first, while it gains speed). Gradient descent needs $\eta = 1.9$ to go as fast, and then multiplies $y$ by $1 - 1.9 = -0.9$ at every step: it crosses the valley at every step and bounces from one wall to the other. With a step just above 2, it would be thrown out of the valley. The heavy ball only drifts slowly from one side to the other, because its momentum averages the gradients across the valley, which point in opposite directions on the two sides. The next slide computes this average.
+The valley is $f(x, y) = -x + \frac12 y^2$, both balls start near a wall, and both use the step $\eta = 0.19$. Gradient descent moves by $0.19$ along the valley at every step. With $\beta = 0.9$, the heavy ball reaches the speed $0.19 / (1 - \beta) = 1.9$ (it is slower at first, while it gains speed): in 30 steps it goes about 40 down the valley, and gradient descent needs 214 steps to go as far. Gradient descent cannot simply take a 10 times larger step: with $\eta = 1.9$, it would multiply $y$ by $1 - 1.9 = -0.9$ at every step and bounce from one wall to the other, and with a step above 2 it would be thrown out of the valley. The heavy ball only drifts slowly from one side to the other, because its momentum averages the gradients across the valley, which point in opposite directions on the two sides. The next slide computes this average.
 :::
 
 ## Momentum: oscillations cancel
 <!-- type: content -->
 
-Across a narrow valley, the gradient **changes sign** at every step, so the steps are **halved**:
+The gradient has two components: **along** the valley, it keeps its sign and adds up (previous slide); **across** it, it **changes sign** at every step, so the steps across are **halved**:
 $$m_t = g - \beta g + \beta^2 g - \dots \;\longrightarrow\; \pm\frac{g}{1 + \beta} \approx \pm 0.53\, g$$
 
 ![](figs/momentum_across.svg){fig-align="center"}
 
 ::: lecture
-The figure is idealized: in a real valley, the gradient across also shrinks as the iterates approach the floor. Along the valley, the steps are multiplied by 10 (previous slide); across it, they are halved. The point is the ratio between the two directions: momentum amplifies the consistent component of the gradient by $1/(1-\beta) = 10$ and the alternating one by only $1/(1+\beta) \approx 0.53$, a factor of $(1+\beta)/(1-\beta) = 19$ between them. This is the same effect as a larger step along the valley and a smaller one across it, the step that gradient descent cannot take with a single $\eta$. With stochastic gradients, the same averaging also reduces the noise: the random parts of successive gradients partly cancel, while their mean adds up.
+The two components can be treated separately because the momentum is linear in the gradients: the momentum along the valley only sums the components along it, and the momentum across only sums the components across. The figure shows the component across, and is idealized: in a real valley, the gradient across also shrinks as the iterates approach the floor. Along the valley, the steps are multiplied by 10 (previous slide); across it, they are halved. The point is the ratio between the two directions: momentum amplifies the consistent component of the gradient by $1/(1-\beta) = 10$ and the alternating one by only $1/(1+\beta) \approx 0.53$, a factor of $(1+\beta)/(1-\beta) = 19$ between them. This is the same effect as a larger step along the valley and a smaller one across it, the step that gradient descent cannot take with a single $\eta$. With stochastic gradients, the same averaging also reduces the noise: the random parts of successive gradients partly cancel, while their mean adds up.
 :::
 
-## Momentum, animated
+## Momentum versus gradient descent on a narrow valley
 <!-- type: example -->
 
 ::: {.slides .lecture}
@@ -297,83 +310,115 @@ The Rosenbrock function (1960) is a classic test of optimizers: its valley is ea
 ## Adaptive step sizes
 <!-- type: content -->
 
-Gradients have very different scales across parameters (rare tokens, normalization gains). Use a **different step size for each coordinate**:
+Gradients have very different scales across parameters (rare tokens, normalization gains). Use a **different step size for each coordinate**.
 
-- **AdaGrad** (Duchi et al., 2011): divide by the root of the sum of all past squared gradients;
-- **RMSProp** (Tieleman and Hinton, 2012): divide by the root of a moving average of the squared gradients:
+**RMSProp** (Tieleman and Hinton, 2012): divide each coordinate of the gradient by the root of a moving average of its squares:
 
-$$\begin{aligned} v_{t+1} &= \beta_2\, v_t + (1 - \beta_2)\, g_t^2 \\ \theta_{t+1} &= \theta_t - \eta\, \frac{g_t}{\sqrt{v_{t+1}} + \epsilon} \end{aligned}$$
+$$\begin{aligned} v_{t+1} &= \beta_2\, v_t + (1 - \beta_2)\, g_t^2 \\ \theta_{t+1} &= \theta_t - \eta\, \frac{g_t}{\sqrt{v_{t+1}}} \end{aligned}$$
+
+$g_t$ and $v_t$ are vectors, and the square, the root and the division are taken **coordinate by coordinate**.
 
 ::: lecture
-As in the paper of Adam, $v_t$ denotes this average of the squared gradients. All operations are coordinate-wise: $g_t^2$ is the vector of the squares of the coordinates of the gradient. A parameter whose gradients are consistently small gets a larger effective step, and one whose gradients are large gets a smaller one, so that all parameters move at comparable speeds. AdaGrad was designed for convex problems with sparse features, where rare features have rare, informative gradients; since its denominator only grows, its step size goes to zero, which is too fast for deep networks. RMSProp, proposed in a lecture of Hinton's Coursera course and never published as a paper, forgets the old gradients with a moving average, so that the step size can adapt to the current region of the landscape.
+As in the paper of Adam, $v_t$ denotes this average of the squared gradients. All operations are coordinate-wise: $g_t^2$ is the vector of the squares of the coordinates of the gradient, and $\sqrt{v_{t+1}}$ the vector of the roots of the coordinates of $v_{t+1}$. A parameter whose gradients are consistently small gets a larger effective step, and one whose gradients are large gets a smaller one, so that all parameters move at comparable speeds. Its predecessor AdaGrad (Duchi et al., 2011) divides by the root of the sum of all past squared gradients rather than of a moving average. AdaGrad was designed for convex problems with sparse features, where rare features have rare, informative gradients; since its denominator only grows, its step size goes to zero, which is too fast for deep networks. RMSProp, proposed in a lecture of Hinton's Coursera course and never published as a paper, forgets the old gradients with a moving average, so that the step size can adapt to the current region of the landscape.
 :::
 
 ## Adam
 <!-- type: content -->
 
 Momentum plus RMSProp (Kingma and Ba, 2015): $m_t$ averages the gradients, $v_t$ their squares.
-$$\begin{aligned} m_t &= \beta_1 m_{t-1} + (1 - \beta_1)\, g_t & \qquad \hat m_t &= m_t / (1 - \beta_1^t) \\ v_t &= \beta_2 v_{t-1} + (1 - \beta_2)\, g_t^2 & \qquad \hat v_t &= v_t / (1 - \beta_2^t) \\ \theta_t &= \theta_{t-1} - \eta\, \frac{\hat m_t}{\sqrt{\hat v_t} + \epsilon} \end{aligned}$$
+$$\begin{aligned} m_t &= \beta_1 m_{t-1} + (1 - \beta_1)\, g_t & \qquad \hat m_t &= m_t / (1 - \beta_1^t) \\ v_t &= \beta_2 v_{t-1} + (1 - \beta_2)\, g_t^2 & \qquad \hat v_t &= v_t / (1 - \beta_2^t) \\ \theta_t &= \theta_{t-1} - \eta\, \frac{\hat m_t}{\sqrt{\hat v_t}} \end{aligned}$$
+
+::: lecture
+The first moment $m_t$ is the momentum of the momentum slides, multiplied by $1 - \beta_1$ so that it is an average of the gradients rather than a sum; the second moment $v_t$ is the average of RMSProp. The averages $m_t$ and $v_t$ start at 0, so that they are too small during the first steps; the **bias corrections** $\hat m_t$ and $\hat v_t$ compensate for this. The bias correction matters more than it seems: without it, the first update would be $(1 - \beta_1) g / \sqrt{1 - \beta_2}\, |g|$, about 3 times too large for $\beta_1 = 0.9$ and $\beta_2 = 0.999$. LLMs use $\beta_2 = 0.95$ rather than 0.999, so that $v$ follows sudden changes of the gradient scale faster, which helps against loss spikes (Part 4), and add to $\sqrt{\hat v_t}$ a small constant $\epsilon$, between $10^{-8}$ and $10^{-15}$, to avoid dividing by 0 (it is left out of the formulas of the slides). Adam became the default optimizer of deep learning almost as soon as it was published, and Transformers are notoriously hard to train with SGD.
+:::
+
+## Adam: three properties
+<!-- type: content -->
+
+- **Scale-invariant**: multiplying the loss by $c$ multiplies both $\hat m_t$ and $\sqrt{\hat v_t}$ by $c$, so this cancels in the ratio.
 
 . . .
 
-- **Scale-invariant**: each coordinate moves by about $\eta$.
-- Two states per parameter: **twice the memory** of the weights.
+- **Steps of size about $\eta$**: $\hat m_t$ averages the gradients of a coordinate and $\sqrt{\hat v_t}$ their size, so their ratio is about $\pm 1$ when the recent gradients of the coordinate **keep the same sign**, and smaller when their **signs vary**, since they then partly cancel in $\hat m_t$.
+
+. . .
+
+- Two states per parameter ($m_t$ and $v_t$): **twice the memory** of the weights.
 
 ::: lecture
-The first moment $m_t$ is the momentum of the momentum slides, multiplied by $1 - \beta_1$ so that it is an average of the gradients rather than a sum; the second moment $v_t$ is the average of RMSProp. The averages $m_t$ and $v_t$ start at 0, so that they are too small during the first steps; the **bias corrections** $\hat m_t$ and $\hat v_t$ compensate for this. Multiplying the loss by 1,000 multiplies $m_t$ by 1,000 and $\sqrt{v_t}$ by 1,000, and leaves the update unchanged (up to $\epsilon$): the learning rate of Adam is directly a step size in parameter space, which makes it much easier to tune than that of SGD. In the extreme case of a constant gradient, $\hat m_t / \sqrt{\hat v_t}$ is exactly the sign of the gradient, and Adam with $\beta_1 = \beta_2 = 0$ is sign descent. The bias correction matters more than it seems: without it, the first update would be $(1 - \beta_1) g / \sqrt{1 - \beta_2}\, |g|$, about 3 times too large for $\beta_1 = 0.9$ and $\beta_2 = 0.999$. LLMs use $\beta_2 = 0.95$ rather than 0.999, so that $v$ follows sudden changes of the gradient scale faster, which helps against loss spikes (Part 4), and $\epsilon$ between $10^{-8}$ and $10^{-15}$. Adam became the default optimizer of deep learning almost as soon as it was published, and Transformers are notoriously hard to train with SGD.
+Multiplying the loss by 1,000 multiplies $m_t$ by 1,000 and $\sqrt{v_t}$ by 1,000, and leaves the update unchanged (up to $\epsilon$): the learning rate of Adam is directly a step size in parameter space, which makes it much easier to tune than that of SGD. In the extreme case of a constant gradient, $\hat m_t / \sqrt{\hat v_t}$ is exactly the sign of the gradient, and Adam with $\beta_1 = \beta_2 = 0$ is sign descent. When the gradients of a coordinate change sign from step to step, their average $\hat m_t$ is small while $\sqrt{\hat v_t}$ is not, and the step is much smaller than $\eta$. The ratio is not strictly bounded by 1, since the two averages have different windows: after a sudden jump of the gradient, $\hat m_t$ follows faster than $\sqrt{\hat v_t}$, and the step can reach about $(1 - \beta_1)/\sqrt{1 - \beta_2} \approx 3\eta$.
 :::
 
-## Adam, animated
+## Adam on a sharp valley
 <!-- type: example -->
 
 ::: {.slides .lecture}
 ```{python}
 #| eval: true
 #| echo: false
-def optim_adam_trace():
-    f, grad = opt_quad(np.diag([0.002, 4.0]))
+def optim_adam_valley_trace():
+    f, grad = opt_quad(np.diag([1.0, 2000.0]))
     x0, n = (-6.0, 1.5), 150
-    runs = [opt_trace("momentum, η = 0.8", "blue", opt_run(grad, x0, n, "momentum", 0.8), f),
+    runs = [opt_trace("momentum, η = 0.0016", "blue", opt_run(grad, x0, n, "momentum", 0.0016), f),
             opt_trace("Adam, η = 0.1", "orange", opt_run(grad, x0, n, "adam", 0.1), f)]
-    s0 = opt_scene("f(x, y) = ½ (0.002 x² + 4 y²)", f, (-7, 2, -2, 2), np.geomspace(1e-3, 12, 15), runs, (-8, 1), minima=[(0, 0)])
-    fs = lambda X: 0.5 * X[0] ** 2 + 0.25 * (X[1] ** 2 - 1) ** 2
-    gs = lambda x, t: np.array([x[0], x[1] * (x[1] ** 2 - 1)])
-    x0s = (2.5, 1e-6)
-    runs = [opt_trace("gradient descent, η = 0.1", "yellow", opt_run(gs, x0s, n, "gd", 0.1), fs),
-            opt_trace("momentum, η = 0.1", "blue", opt_run(gs, x0s, n, "momentum", 0.1), fs),
-            opt_trace("Adam, η = 0.1", "orange", opt_run(gs, x0s, n, "adam", 0.1), fs)]
-    s1 = opt_scene("f(x, y) = ½ x² + ¼ (y² − 1)²: a saddle at (0, 0)", fs, (-3, 3, -1.6, 1.6), np.geomspace(0.003, 6, 15), runs, (-8, 1), minima=[(0, 1), (0, -1)])
-    steps = [dict(scene=0, n=[0, 0], text="A valley 2,000 times steeper across than along: the gradient along x is tiny."),
-             dict(scene=0, n=[31, 31], text="After 30 steps. Momentum's η is limited by the steep direction; Adam divides each coordinate by its own gradient scale."),
-             dict(scene=0, n=[151, 151], text="After 150 steps: Adam moves along x by about η per step, whatever the size of the gradient."),
-             dict(scene=1, n=[0, 0, 0], text="A saddle point: the start is almost exactly on the ridge, where the gradient along y is 10⁻⁶."),
-             dict(scene=1, n=[41, 41, 41], text="After 40 steps: gradient descent and momentum reach the saddle and stall; Adam amplifies the tiny gradient along y and escapes."),
-             dict(scene=1, n=[151, 151, 151], text="After 150 steps: the others escape too, much later. Plateaus and saddles are where adaptive methods help most.")]
-    return dict(scenes=[s0, s1], steps=steps)
+    sc = opt_scene("f(x, y) = ½ (x² + 2,000 y²)", f, (-7, 2, -2, 2), np.geomspace(0.5, 6000, 15), runs, (-5, 4), minima=[(0, 0)])
+    steps = [dict(n=[0, 0], text="A valley 2,000 times steeper across than along: the gradient along x is tiny."),
+             dict(n=[31, 31], text="After 30 steps. Momentum's η is limited by the steep direction; Adam divides each coordinate by its own gradient scale."),
+             dict(n=[151, 151], text="After 150 steps: Adam moves along x by about η per step, whatever the size of the gradient.")]
+    return dict(scenes=[sc], steps=[dict(scene=0, **s) for s in steps])
 
 
-animation("optim", optim_adam_trace())
+animation("optim", optim_adam_valley_trace())
 ```
 :::
 
 ::: lecture
-In the first scene, momentum uses close to its largest stable learning rate, which is set by the steep direction $y$; along $x$, where the curvature is 2,000 times smaller, it barely moves. Adam's steps along $x$ have a size of about $\eta$ from the start, because the gradient along $x$ is divided by its own scale. The second scene starts on the ridge of a saddle point, where the gradient along $y$ is $10^{-6}$: gradient descent and momentum first slide down to the saddle, where the gradient vanishes, and only leave it when the exponentially growing component along $y$ becomes visible. Adam normalizes this tiny component to a step of size about $\eta$ and leaves at once. High-dimensional losses have many saddles and plateaus, which is one reason why Adam trains Transformers much faster than SGD.
+Momentum uses close to its largest stable learning rate, which is set by the steep direction $y$; along $x$, where the curvature is 2,000 times smaller, it barely moves. Adam's steps along $x$ have a size of about $\eta$ from the start, because the gradient along $x$ is divided by its own scale.
 :::
 
-## Adam as a diagonal preconditioner
+## Adam on a saddle point
+<!-- type: example -->
+
+::: {.slides .lecture}
+```{python}
+#| eval: true
+#| echo: false
+def optim_adam_saddle_trace():
+    fs = lambda X: 0.5 * X[0] ** 2 + 0.25 * (X[1] ** 2 - 1) ** 2
+    gs = lambda x, t: np.array([x[0], x[1] * (x[1] ** 2 - 1)])
+    x0s, n = (2.5, 1e-6), 150
+    runs = [opt_trace("gradient descent, η = 0.1", "yellow", opt_run(gs, x0s, n, "gd", 0.1), fs),
+            opt_trace("momentum, η = 0.1", "blue", opt_run(gs, x0s, n, "momentum", 0.1), fs),
+            opt_trace("Adam, η = 0.1", "orange", opt_run(gs, x0s, n, "adam", 0.1), fs)]
+    sc = opt_scene("f(x, y) = ½ x² + ¼ (y² − 1)²: a saddle at (0, 0)", fs, (-3, 3, -1.6, 1.6), np.geomspace(0.003, 6, 15), runs, (-8, 1), minima=[(0, 1), (0, -1)])
+    steps = [dict(n=[0, 0, 0], text="A saddle point: the start is almost exactly on the ridge, where the gradient along y is 10⁻⁶."),
+             dict(n=[41, 41, 41], text="After 40 steps: gradient descent and momentum reach the saddle and stall; Adam amplifies the tiny gradient along y and escapes."),
+             dict(n=[151, 151, 151], text="After 150 steps: the others escape too, much later. Plateaus and saddles are where adaptive methods help most.")]
+    return dict(scenes=[sc], steps=[dict(scene=0, **s) for s in steps])
+
+
+animation("optim", optim_adam_saddle_trace())
+```
+:::
+
+::: lecture
+The start is on the ridge of a saddle point, where the gradient along $y$ is $10^{-6}$: gradient descent and momentum first slide down to the saddle, where the gradient vanishes, and only leave it when the exponentially growing component along $y$ becomes visible. Adam normalizes this tiny component to a step of size about $\eta$ and leaves at once. High-dimensional losses have many saddles and plateaus, which is one reason why Adam trains Transformers much faster than SGD.
+:::
+
+## Adam as a diagonal preconditioner {.smaller}
 <!-- type: content -->
 
 A **preconditioned** step multiplies the gradient by a matrix $P$:
 $$\theta_{t+1} = \theta_t - \eta\, P\, \nabla \mathcal{L}(\theta_t)$$
 
-- **Newton**: $P = H^{-1}$, the inverse Hessian: $\kappa$ disappears, but $H$ has $n^2$ entries.
+- **Newton**: $P = H^{-1}$, the inverse Hessian: it **jumps to the minimum** of the local quadratic, but it is **expensive** to compute.
 
 . . .
 
-- **Adam**: $P = \mathrm{diag}\big(1 / (\sqrt{\hat v_t} + \epsilon)\big)$, one factor per coordinate. A **diagonal** $P$ stretches the axes, but cannot **rotate** them (next slide).
+- **Adam**: $P = \mathrm{diag}\big(1 / \sqrt{\hat v_t}\big)$, one factor per coordinate. A **diagonal** $P$ stretches the axes, but cannot **rotate** them (next slide).
 
 ::: lecture
-In the language of optimization, a preconditioner is a matrix that transforms the gradient before the step, to correct for the shape of the landscape. The ideal one is the inverse of the Hessian: on a quadratic, Newton's step $\theta - H^{-1} \nabla \mathcal{L}(\theta)$ jumps to the minimum in one step, whatever $\kappa$. For a model with $n$ parameters, $H$ is an $n \times n$ matrix, far too large to store or invert, so practical methods use cheap approximations. Adam uses the simplest one, a diagonal matrix: each coordinate gets its own step size, $\eta / (\sqrt{\hat v_t} + \epsilon)$, and no coordinate is mixed with another. On the axis-aligned quadratic, the gradient of $y$ is $\lambda_2 y$, so $\sqrt{\hat v_t}$ is large for the steep coordinate and small for the flat one, and dividing by it evens out the two directions, which is what Newton's method does. This works because the steep and the flat directions are the coordinate axes. When they are not, the information that a diagonal matrix can carry is not enough.
+In the language of optimization, a preconditioner is a matrix that transforms the gradient before the step, to correct for the shape of the landscape. The ideal one is the inverse of the Hessian: on a quadratic, Newton's step $\theta - H^{-1} \nabla \mathcal{L}(\theta)$ jumps to the minimum in one step, whatever $\kappa$. For a model with $n$ parameters, $H$ is an $n \times n$ matrix, far too large to store or invert, so practical methods use cheap approximations. Adam uses the simplest one, a diagonal matrix: each coordinate gets its own step size, $\eta / \sqrt{\hat v_t}$, and no coordinate is mixed with another. On the axis-aligned quadratic, the gradient of $y$ is $\lambda_2 y$, so $\sqrt{\hat v_t}$ is large for the steep coordinate and small for the flat one, and dividing by it evens out the two directions, which is what Newton's method does. This works because the steep and the flat directions are the coordinate axes. When they are not, the information that a diagonal matrix can carry is not enough.
 :::
 
 ## The limit of a diagonal preconditioner
@@ -386,11 +431,11 @@ In the language of optimization, a preconditioner is a matrix that transforms th
 def optim_rotated_trace():
     th = math.pi / 4
     R = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
-    f, grad = opt_quad(R @ np.diag([0.002, 4.0]) @ R.T)
+    f, grad = opt_quad(R @ np.diag([1.0, 2000.0]) @ R.T)
     x0, n = tuple(R @ np.array([-6.0, 1.5])), 150
-    runs = [opt_trace("momentum, η = 0.8", "blue", opt_run(grad, x0, n, "momentum", 0.8), f),
+    runs = [opt_trace("momentum, η = 0.0016", "blue", opt_run(grad, x0, n, "momentum", 0.0016), f),
             opt_trace("Adam, η = 0.1", "orange", opt_run(grad, x0, n, "adam", 0.1), f)]
-    sc = opt_scene("the same valley, rotated by 45°", f, (-5.5, 3, -5.5, 1.5), np.geomspace(1e-3, 12, 15), runs, (-8, 1), minima=[(0, 0)])
+    sc = opt_scene("f(x, y) = ¼ ((x + y)² + 2,000 (x − y)²): the same valley, rotated by 45°", f, (-5.5, 3, -5.5, 1.5), np.geomspace(0.5, 6000, 15), runs, (-5, 4), minima=[(0, 0)])
     steps = [dict(n=[0, 0], text="The same valley, rotated by 45°: the steep and the flat directions now mix both coordinates."),
              dict(n=[31, 31], text="After 30 steps. Momentum behaves exactly as before: it does not depend on the choice of axes."),
              dict(n=[151, 151], text="After 150 steps: Adam lost its advantage. Its per-coordinate scaling cannot follow a valley that is not aligned with the axes.")]
@@ -432,7 +477,7 @@ $$\min_\theta\ \mathcal{L}(\theta) + \lambda\, \|\theta\|_1, \qquad \|\theta\|_1
 The two formulations are equivalent: for every $\lambda$ there is a radius $t$ such that the penalized problem and the constrained one have the same solution (this is Lagrangian duality, for a convex loss). The constrained form is the one that can be drawn, on the next slide. The penalty is not differentiable at 0, where $|\theta_i|$ has a kink; this kink is what makes exact zeros possible. Coordinate descent solves the lasso with a soft threshold, $\theta_i \leftarrow \mathrm{sign}(z)\max(|z| - \lambda, 0)$, which sets $\theta_i$ to 0 whenever the evidence $z$ for it is below $\lambda$. In a Bayesian view, the L1 penalty is a Laplace prior on the weights. L1 is rarely used on the weights of deep networks, but it is the standard way to make activations sparse: the sparse autoencoders of mechanistic interpretability (Part 9) put an L1 penalty on their features.
 :::
 
-## The lasso: geometrical interpretation
+## The lasso: geometrical interpretation {.smaller}
 <!-- type: content -->
 
 :::: {.columns}
@@ -440,24 +485,22 @@ The two formulations are equivalent: for every $\lambda$ there is a radius $t$ s
 ![](figs/regularization_l1_ball.svg)
 :::
 ::: {.column width="48%"}
-- Grey ellipses: **level sets** of the loss, around its minimum $\hat\theta$.
+- Grey ellipses: **level sets** of a **quadratic** loss (least squares), around its minimum $\hat\theta$.
 - Solution: where the **smallest level set** (orange) touches the **L1 ball** (blue).
-- The ball has **corners on the axes**: the contact is at a corner, where $\theta_1 = 0$.
+- The ball has **corners on the axes**: for many positions of $\hat\theta$, the contact is at a corner, where $\theta_1 = 0$.
 :::
 ::::
 
 ::: lecture
-The constrained problem asks for the lowest loss inside the ball. Starting from $\hat\theta$, which is outside, the loss increases as the level sets grow, and the first level set that reaches the ball gives the solution. Because the diamond is pointed, a corner sticks out towards most level sets, and the contact happens there for a large range of positions of $\hat\theta$; on a corner, one of the two coordinates is exactly 0. In high dimension, the L1 ball has many corners and edges on which many coordinates are 0, which is why the lasso sets many weights to 0 at once.
+The level sets are ellipses because the loss is quadratic: for least squares, $\|X\theta - y\|^2$ is a quadratic function of $\theta$, whose level sets are ellipses centred at $\hat\theta$, with axes along the eigenvectors of $X^\top X$. For another loss, this holds approximately near its minimum, where the loss is close to its quadratic approximation. The constrained problem asks for the lowest loss inside the ball. Starting from $\hat\theta$, which is outside, the loss increases as the level sets grow, and the first level set that reaches the ball gives the solution. Because the diamond is pointed, a corner sticks out towards most level sets, and the contact happens there for a large range of positions of $\hat\theta$; on a corner, one of the two coordinates is exactly 0. The contact is not always at a corner: with circular level sets centred at $(2, 2)$, for instance, the first contact is the middle of a side, $(t/2, t/2)$ for a ball of radius $t$, and both coordinates are nonzero. A corner wins when $\hat\theta$ lies in a wedge around the corresponding axis, and this wedge is wide; the L2 ball, which has no corners, gives a zero coordinate only in exceptional cases (with circular level sets, when $\hat\theta$ is exactly on an axis). In high dimension, the L1 ball has many corners and edges on which many coordinates are 0, which is why the lasso sets many weights to 0 at once.
 :::
 
 ## The lasso path
 <!-- type: content -->
 
-We consider a linear regression with 8 features, 4 useful and 4 useless. Each curve is one coefficient, as the penalty $\lambda$ grows:
+We consider a linear regression with 8 features, 4 useful and 4 useless. Each curve is one coefficient: as we increase the penalty $\lambda$, more coefficients reach **exactly 0**.
 
 ![](figs/regularization_l1_path.svg){fig-align="center"}
-
-The coefficients reach **exactly 0, one by one**: the useless ones first.
 
 ::: lecture
 The path is computed by coordinate descent, from the largest $\lambda$ to the smallest, each solution starting from the previous one. On the left, with almost no penalty, the coefficients are those of least squares: the useless features get small but nonzero coefficients, fitted to the noise. As $\lambda$ grows, these are set to 0 first, then the useful ones, the weakest first; at $\lambda \approx 0.5$, the four useless coefficients are 0 and the four useful ones remain. Choosing $\lambda$ on held-out data therefore selects a subset of the features.
@@ -509,27 +552,29 @@ The coefficients **shrink together**, smoothly, and **never reach 0**.
 With the L2 penalty, the solution has a closed form, $\theta(\lambda) = (X^\top X / n + \lambda I)^{-1} X^\top y / n$, and every coefficient goes to 0 only as $\lambda \to \infty$. The useless features keep small nonzero coefficients for every $\lambda$; ridge makes the model simpler by making all the weights small, not by removing some of them.
 :::
 
-## With Adam, the L2 penalty is not weight decay
+## With Adam, the L2 penalty is not weight decay {.smaller}
 <!-- type: content -->
 
 - **Gradient descent**: the L2 penalty is **weight decay**:
+
 $$\theta \leftarrow \theta - \eta\,(g_t + \lambda\theta) = (1 - \eta\lambda)\,\theta - \eta\, g_t$$
 
 . . .
 
-- **Adam**: $\lambda\theta$ is divided by $\sqrt{\hat v_t}$ with the rest of the gradient. On coordinate $i$, roughly:
-$$\theta_i \leftarrow \theta_i - \eta\, \frac{\lambda\, \theta_i}{\sqrt{\hat v_{t,i}}}$$
-**Strong** decay when the gradients of $\theta_i$ are small, **weak** when they are large.
+- **Adam**: $\lambda\theta$ is added to the gradient, so it is divided by $\sqrt{\hat v_t}$ with the rest. Roughly, coordinate by coordinate:
+
+$$\theta \leftarrow \Big(1 - \frac{\eta\lambda}{\sqrt{\hat v_t}}\Big)\,\theta - \eta\, \frac{\hat m_t}{\sqrt{\hat v_t}}$$
+The decay is **strong** for the weights whose gradients are small, **weak** for those whose gradients are large.
 
 ::: lecture
-For gradient descent, adding $\frac{\lambda}{2}\|\theta\|^2$ to the loss and multiplying the weights by $1 - \eta\lambda$ at every step are the same algorithm. For Adam, they are not. Adam is fed the gradient of the penalized loss, $g_t + \lambda\theta$, and divides its moving average by $\sqrt{\hat v_t}$, the typical size of the gradient of each coordinate. Separating the two terms of the moving average (the formula ignores the momentum), the part of the step due to the penalty is $\eta\lambda\theta_i / \sqrt{\hat v_{t,i}}$. For a parameter whose gradients are small, $\sqrt{\hat v_{t,i}}$ is small and the decay is amplified; for a parameter whose gradients are large, it is drowned. The strength of the regularization then depends on the size of the gradients, which has nothing to do with how much a parameter should be regularized.
+For gradient descent, adding $\frac{\lambda}{2}\|\theta\|^2$ to the loss and multiplying the weights by $1 - \eta\lambda$ at every step are the same algorithm. For Adam, they are not. Adam is fed the gradient of the penalized loss, $g_t + \lambda\theta$, and divides its moving average by $\sqrt{\hat v_t}$, the typical size of the gradient of each coordinate. Separating the two terms of the moving average, with $\hat m_t$ the average of the gradients of the loss alone (the formula ignores the momentum of the penalty term), the part of the step due to the penalty is $\eta\lambda\theta / \sqrt{\hat v_t}$, coordinate by coordinate. For a parameter whose gradients are small, its coordinate of $\sqrt{\hat v_t}$ is small and the decay is amplified; for a parameter whose gradients are large, it is drowned. The strength of the regularization then depends on the size of the gradients, which has nothing to do with how much a parameter should be regularized.
 :::
 
 ## AdamW: decoupled weight decay
 <!-- type: content -->
 
 **AdamW** (Loshchilov and Hutter, 2019): Adam is fed the gradient $g_t$ only, and the weights decay **outside** of Adam:
-$$\theta \leftarrow (1 - \eta\lambda)\,\theta - \eta\, \frac{\hat m_t}{\sqrt{\hat v_t} + \epsilon}$$
+$$\theta \leftarrow (1 - \eta\lambda)\,\theta - \eta\, \frac{\hat m_t}{\sqrt{\hat v_t}}$$
 
 . . .
 
@@ -583,39 +628,53 @@ What is the difference between L2 regularization and weight decay with Adam? Whi
 **What a strong candidate adds.** Weight decay also matters for the learning rate schedule: at the end of a run, when $\eta$ decays, the equilibrium shifts. And with Muon (end of this section), weight decay was found necessary at scale to keep the weights and the attention logits bounded (Liu et al., 2025).
 :::
 
+## Momentum with matrices
+<!-- type: content -->
+
+The weights of a layer form a matrix $W_t \in \mathbb{R}^{m \times n}$, and so do the other quantities of the optimizer:
+
+- the **gradient** $G_t = \nabla_W \mathcal{L}(W_t)$, one entry per weight;
+- the **momentum** $M_t = \beta_1 M_{t-1} + (1 - \beta_1)\, G_t$, as in Adam, with $\beta_1 \approx 0.95$;
+- the **update** $W_{t+1} = W_t - \eta\, M_t$.
+
+Capital letters denote matrices. So far, nothing changes: every entry follows the momentum algorithm.
+
+::: lecture
+These are the momentum slides written for one weight matrix instead of a vector of parameters, with the first moment of Adam, an average of the gradients rather than a sum. The paper of Muon writes the momentum as a sum, $M_t = \mu M_{t-1} + G_t$ with $\mu = 0.95$, as in the momentum slides. The two forms differ by a factor $1/(1 - \beta_1)$ only, which does not matter for Muon: it orthogonalizes $M_t$, which removes its scale.
+:::
+
 ## Muon: a weight matrix is a linear map
 <!-- type: content -->
 
 A layer of the Transformer has a weight matrix $W \in \mathbb{R}^{m \times n}$: a **linear map** from $\mathbb{R}^n$ to $\mathbb{R}^m$.
-
-- $G_t = \nabla_W \mathcal{L}$, the **gradient**, is also an $m \times n$ matrix.
-- The **momentum** is a matrix too: $M_t = \mu\, M_{t-1} + G_t$, with $\mu \approx 0.95$.
 
 . . .
 
 Adam updates each of the $mn$ entries **separately**. Muon (Jordan et al., 2024) changes the **matrix** $M_t$ as a whole before using it as the update.
 
 ::: lecture
-Muon stands for MomentUm Orthogonalized by Newton-Schulz. It applies to the weight matrices of the hidden layers: the four matrices of attention and the matrices of the MLP. The momentum is the same as in the momentum slides, written with a capital letter because it is a matrix, and with $\mu$ instead of $\beta$, as in the paper. Adam treats a weight matrix as a list of $mn$ independent numbers, each with its own step size. Muon treats it as what it is, a map from $\mathbb{R}^n$ to $\mathbb{R}^m$, and asks which change of this map the momentum is asking for. To answer, we need the singular value decomposition.
+Muon stands for MomentUm Orthogonalized by Newton-Schulz. It applies to the weight matrices of the hidden layers: the four matrices of attention and the matrices of the MLP. Adam treats a weight matrix as a list of $mn$ independent numbers, each with its own step size. Muon treats it as what it is, a map from $\mathbb{R}^n$ to $\mathbb{R}^m$, and asks which change of this map the momentum is asking for. To answer, we need the singular value decomposition.
 :::
 
-## The singular value decomposition
+## The singular value decomposition {.smaller}
 <!-- type: content -->
 
-Every matrix can be decomposed as $M = U \Sigma V^\top$ (**SVD**): it sends each **input direction** $v_i$ (column of $V$) to the **output direction** $u_i$ (column of $U$), stretched by the **singular value** $\sigma_i$: $M v_i = \sigma_i\, u_i$.
+The **SVD** of a matrix $M$ gives orthonormal **unit vectors** $v_1, \dots, v_d$ and $u_1, \dots, u_d$ such that
+$$M v_i = \sigma_i\, u_i,$$
+where the numbers $\sigma_1 \ge \dots \ge \sigma_d \ge 0$ are the **singular values**. In matrix form, $M = U \Sigma V^\top$.
 
 ![](figs/muon_svd.svg){fig-align="center"}
 
 ::: lecture
-The columns of $U$ and of $V$ are orthonormal, and $\Sigma = \mathrm{diag}(\sigma_1 \ge \sigma_2 \ge \dots \ge 0)$. The SVD says that every linear map, seen in the right bases, only stretches: it sends the input direction $v_i$ to the output direction $u_i$, multiplied by $\sigma_i$. The unit circle (left) is mapped to an ellipse (middle), whose axes are $\sigma_1 u_1$ and $\sigma_2 u_2$. The input directions $v_1, v_2$ are not the coordinate axes in general: they depend on $M$, as the directions that $M$ stretches the most and the least (the eigenvectors of $M^\top M$); they are the coordinate axes only when $M^\top M$ is diagonal. For an $m \times n$ matrix, there are $\min(m, n)$ singular values; the number of nonzero ones is the rank of the matrix. If $\sigma_1$ is much larger than the others, the matrix is close to the rank-one matrix $\sigma_1 u_1 v_1^\top$: it mostly acts along one direction. The right panel shows $U V^\top$, the same map with every singular value set to 1: it sends each $v_i$ to $u_i$ without stretching, and maps the circle to a circle. A matrix whose singular values are all 1 is called orthogonal (semi-orthogonal when it is not square), and $UV^\top$ is the orthogonal matrix closest to $M$.
+The columns of $U$ and of $V$ are orthonormal, and $\Sigma = \mathrm{diag}(\sigma_1 \ge \sigma_2 \ge \dots \ge 0)$. The SVD says that every linear map, seen in the right bases, only stretches: it sends the input direction $v_i$ to the output direction $u_i$, multiplied by $\sigma_i$. In the figure, $M$ maps the unit circle to an ellipse (left), whose axes are $\sigma_1 u_1$ and $\sigma_2 u_2$. Here $d = \min(m, n)$, and $V$ and $U$ have the $v_i$ and the $u_i$ as columns. The input directions $v_1, v_2$ are not the coordinate axes in general: they depend on $M$, as the directions that $M$ stretches the most and the least (the eigenvectors of $M^\top M$); they are the coordinate axes only when $M^\top M$ is diagonal. The number of nonzero singular values is the rank of the matrix. If $\sigma_1$ is much larger than the others, the matrix is close to the rank-one matrix $\sigma_1 u_1 v_1^\top$: it mostly acts along one direction. The right panel shows $U V^\top$, the same map with every singular value set to 1: it sends each $v_i$ to $u_i$ without stretching, and maps the circle to a circle. A matrix whose singular values are all 1 is called orthogonal (semi-orthogonal when it is not square), and $UV^\top$ is the orthogonal matrix closest to $M$.
 :::
 
 ## Muon: orthogonalized momentum
 <!-- type: content -->
 
-Muon updates the weights with $U V^\top$, instead of the momentum $M_t = U \Sigma V^\top$:
-$$W_t = W_{t-1} - \eta\, U V^\top$$
-where $W_t$ is the **weight matrix** being updated: the same directions as the momentum, with **all singular values set to 1**.
+Muon computes the SVD of the momentum, $M_t = U \Sigma V^\top$, and then uses $U V^\top$ for the update:
+$$W_{t+1} = W_t - \eta\, U V^\top$$
+The same directions as the momentum, with **all singular values set to 1**.
 
 ::: lecture
 Replacing $\Sigma$ by the identity is called orthogonalizing the momentum. The update keeps the information of which input directions should be mapped to which output directions, but forgets how strongly the gradients ask for each of them. The next slide explains why this is a good idea.
@@ -640,117 +699,52 @@ The gradients of Transformer matrices have a few very large singular values and 
 
 Muon needs $UV^\top$ for **every weight matrix**, at **every step**.
 
-An exact **SVD** is too slow on GPUs: it is an iterative, sequential algorithm, far from the matrix products GPUs are built for.
+An exact **SVD** is too slow on GPUs: it is an iterative, sequential algorithm.
 
 An **approximation** of $UV^\top$ is enough.
 
-## Newton-Schulz
+## Newton-Schulz {.smaller}
 <!-- type: content -->
 
-Start from $X_0 = M_t / \|M_t\|_F$ (singular values $\le 1$), iterate 5 times, with matrix products only:
+Start from $X_0 = M_t / \|M_t\|_F$, where $\|M\|_F = \sqrt{\sum_{ij} M_{ij}^2} = \sqrt{\sum_i \sigma_i^2}$ is the **Frobenius norm**, so that all singular values are $\le 1$. Iterate 5 times, with matrix products only:
 $$X \leftarrow a\, X + b\, (X X^\top) X + c\, (X X^\top)^2 X$$
 
 - Since $(XX^\top)X = U \Sigma^3 V^\top$, an iteration keeps $U, V$ and maps each $\sigma$ to $a\sigma + b\sigma^3 + c\sigma^5$.
-- $a, b, c$: the coefficients of this polynomial, chosen to push every $\sigma \in (0, 1]$ towards 1 (values in the notes).
+- $a, b, c$: the coefficients of this polynomial, chosen to push every $\sigma \in (0, 1]$ towards 1.
 
 ::: lecture
 An SVD at every step would be too slow on GPUs, so Muon approximates $UV^\top$ with an iteration that only uses matrix products, with $(a, b, c) = (3.4445, -4.7750, 2.0315)$. If $X = U \Sigma V^\top$, then $(XX^\top)X = U\Sigma^3 V^\top$, so the iteration applies the polynomial $\varphi(\sigma) = a\sigma + b\sigma^3 + c\sigma^5$ to each singular value and leaves $U$ and $V$ unchanged. The classical Newton-Schulz iteration uses $(a, b, c) = (15/8, -10/8, 3/8)$ and converges to exactly 1, but slowly for small singular values. Jordan et al. chose coefficients with a large slope at 0, $\varphi'(0) = 3.4$, so that small singular values grow quickly, at the price of not converging exactly: after 5 iterations, every singular value above about $10^{-3}$ lies between 0.7 and 1.2, which turns out to be good enough. The iteration runs in bfloat16 on the GPU and costs a few matrix products per weight matrix and per step, a small fraction of the cost of the forward and backward passes when the batch is large.
 :::
 
-## Newton-Schulz, animated
-<!-- type: example -->
-
-Five iterations push the singular values towards 1.
-
-::: {.slides .lecture}
-```{python}
-#| eval: true
-#| echo: false
-def muon_ns_trace(k_max=5, xmin=1e-3):
-    a, b, c = 3.4445, -4.7750, 2.0315
-    rot = lambda th: np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
-    U, V = rot(0.5), rot(-0.35)
-    M = U @ np.diag([2.4, 0.11]) @ V.T                                # a 2 x 2 momentum matrix
-    rng = np.random.default_rng(0)                                    # a 256 x 128 matrix with a decaying spectrum
-    Q1, Q2 = np.linalg.qr(rng.standard_normal((256, 128)))[0], np.linalg.qr(rng.standard_normal((128, 128)))[0]
-    G = Q1 @ np.diag(np.arange(1, 129) ** -1.3) @ Q2.T
-    sig0 = np.linalg.svd(G / np.linalg.norm(G), compute_uv=False)
-    sig0 = sig0[sig0 > xmin]
-    grid = np.geomspace(xmin, 1, 160)
-    phi = lambda s: a * s + b * s ** 3 + c * s ** 5
-
-    def ns(X, k):
-        for _ in range(k):
-            A = X @ X.T
-            X = a * X + (b * A + c * A @ A) @ X
-        return X
-
-    def step(X, curve, sig, label, text):
-        return dict(M=X.round(5), s2=np.linalg.svd(X, compute_uv=False).round(5), curve=np.stack([grid, curve], 1).round(5),
-                    sig=np.asarray(sig).round(5), label=label, text=text)
-
-    X0 = M / np.linalg.norm(M)
-    texts = {1: "Each iteration applies φ(σ) = aσ + bσ³ + cσ⁵ to every singular value, with matrix products only: the singular vectors do not move.",
-             2: "φ has a large slope at 0: small singular values grow fast, while values near 1 stay near 1.",
-             k_max: "After 5 iterations, all the singular values lie between 0.7 and 1.2: the update is roughly U Vᵀ, an orthogonal matrix."}
-    steps = [step(M, grid, sig0, "the momentum M", "M maps the unit circle to an ellipse, with a strong direction (σ₁) and a weak one (σ₂). Right: the singular values of a 256 × 128 matrix."),
-             step(X0, grid, sig0, "normalized: X₀ = M / ‖M‖", "Divide by the Frobenius norm: every singular value is now at most 1, but most of them are tiny.")]
-    curve, sig = grid.copy(), sig0.copy()
-    for k in range(1, k_max + 1):
-        curve, sig = phi(curve), phi(sig)
-        steps.append(step(ns(X0, k), curve, sig, f"after {k} iteration{'s' if k > 1 else ''}", texts.get(k, f"Iteration {k}: the weak directions keep growing.")))
-    return dict(U=U.round(5), sig0=sig0.round(5), xmin=xmin, ymax=1.4, steps=steps)
-
-
-animation("muon", muon_ns_trace())
-```
-:::
-
-## Muon at scale
+## Which models used Muon?
 <!-- type: content -->
 
-- **Only the hidden matrices**: embeddings, output layer, norms and biases stay on AdamW.
-- **Same learning rate as AdamW**: scale the update by $0.2\sqrt{\max(m, n)}$ to match the size of Adam's updates, and add **weight decay** (Liu et al., 2025).
-- **MuonClip** (Kimi K2): when the attention logits of a head exceed a threshold, rescale its $W_q, W_k$ (QK-clip).
-- **One state** per parameter instead of two.
-
-::: lecture
-The embedding matrix is a lookup table rather than a linear map acting on a normalized hidden vector, and the output layer turns hidden states into logits, whose scale matters; the gains and biases are vectors. These parameters are a small fraction of a large model and are trained with AdamW. An entry of Muon's update $UV^\top$ has a typical size of $1/\sqrt{\max(m, n)}$, while an entry of Adam's update has a typical size of about 0.2 in practice; Moonshot AI's scaling factor $0.2\sqrt{\max(m, n)}$ makes the two comparable, so that the learning rate and the weight decay tuned for AdamW can be reused, and they reported about twice the training efficiency of AdamW in their scaling experiments (Liu et al., 2025). Training Kimi K2, they observed that the attention logits grew without bound with Muon, which caused instabilities; MuonClip rescales the query and key projections of a head whenever its largest logit exceeds a threshold, and the 15.5T tokens of the run had no loss spike. GLM-4.5 used Muon for all parameters except the embeddings, the biases and the RMSNorm weights, and DeepSeek-V4 states that it uses Muon "for faster convergence and greater training stability".
-:::
-
-## Who trains with Muon?
-<!-- type: content -->
-
-| Model | Parameters | Optimizer |
-|---|---|---|
-| Kimi K2 (2025) | 1T, 32B active | MuonClip, 15.5T tokens |
-| GLM-4.5 (2025) | 355B, 32B active | Muon |
-| DeepSeek-V4 (2026) | 1.6T, 49B active | Muon |
+| Model | Parameters |
+|---|---|
+| Kimi K2 (2025) | 1T, 32B active |
+| GLM-4.5 (2025) | 355B, 32B active |
+| DeepSeek-V4 (2026) | 1.6T, 49B active |
 
 . . .
 
 - The speed-up over a **well-tuned AdamW** shrinks with scale, to about 1.1 at 1.2B parameters (Wen et al., 2025).
-- Muon tolerates **larger batches** than AdamW.
+- Muon stays **data-efficient** at **larger batches** than AdamW (an empirical finding).
 
 ::: lecture
-The size of the gain is still debated. Careful benchmarks that tune every optimizer equally find speed-ups over a well-tuned AdamW that shrink with scale, from about 1.4 times for small models to about 1.1 times at 1.2B parameters (Wen et al., 2025); Muon also tolerates larger batches than AdamW, which matters for training on many GPUs (Essential AI, 2025), and a 2026 preprint reports that its advantage in pretraining loss does not always survive fine-tuning. What is clear is that the largest open-weight models of 2025 and 2026 increasingly use it.
+The size of the gain is still debated. Careful benchmarks that tune every optimizer equally find speed-ups over a well-tuned AdamW that shrink with scale, from about 1.4 times for small models to about 1.1 times at 1.2B parameters (Wen et al., 2025); Muon also tolerates larger batches than AdamW, which matters for training on many GPUs (Essential AI, 2025): beyond a critical batch size, doubling the batch no longer halves the number of steps needed, so the extra tokens are partly wasted, and this happens at a larger batch size with Muon. This is an empirical observation rather than a proven property: there is no settled explanation for it, and another study finds that the gap with AdamW narrows at the largest batch sizes (Sato and Naganuma, 2025). A 2026 preprint also reports that the advantage of Muon in pretraining loss does not always survive fine-tuning. What is clear is that the largest open-weight models of 2025 and 2026 increasingly use it. Kimi K2 was trained on 15.5T tokens with MuonClip, a variant that rescales the matrices $W_Q$ and $W_K$ of an attention head when its attention logits exceed a threshold, to avoid loss spikes.
 :::
 
-## The optimizer zoo {.smaller}
+## Comparing optimizers
 <!-- type: content -->
 
-| Optimizer | Idea | States per parameter |
-|---|---|---|
-| SGD + momentum | momentum | 1 |
-| Adam / AdamW | per-coordinate scale | 2 |
-| Adafactor (2018) | factored second moment | about 0 |
-| 8-bit Adam (2022) | quantized states | 2, in 8 bits |
-| Lion (2023) | sign of the momentum | 1 |
-| Shampoo, SOAP (2018, 2024) | per-matrix preconditioner | matrices |
-| Muon (2024) | orthogonalized momentum | 1 |
+Three questions matter:
+
+- **Memory**: how many states per parameter? One for momentum and Muon, two for Adam.
+- **Cost**: how expensive is one step, on top of the gradient? Negligible for Adam, a few matrix products per weight matrix for Muon.
+- **Geometry**: how well does the step follow the shape of the landscape? Not at all for momentum, coordinate by coordinate for Adam, matrix by matrix for Muon and Shampoo.
 
 ::: lecture
-Adafactor (Shazeer and Stern, 2018) stores the second moment of an $m \times n$ matrix as the outer product of a row vector and a column vector, $m + n$ numbers instead of $mn$; it was used to train T5 and PaLM. 8-bit Adam (Dettmers et al., 2022) stores $m$ and $v$ in 8 bits with one scale per block. Lion (Chen et al., 2023) was found by a program search over update rules: it takes the sign of a mixture of the momentum and the gradient, so that every coordinate moves by exactly $\eta$, and it needs a learning rate 3 to 10 times smaller than AdamW. Shampoo (Gupta et al., 2018) keeps, for each matrix, a left and a right preconditioner of sizes $m \times m$ and $n \times n$, an approximation of the full-matrix version of AdaGrad; SOAP (Vyas et al., 2024) runs Adam in the basis of Shampoo's preconditioners. In the AlgoPerf benchmark of training algorithms (2024), a distributed implementation of Shampoo won the track where hyperparameters can be tuned, and Schedule-Free AdamW (Defazio et al., 2024), which removes the need for a learning rate schedule, won the track without tuning. Muon can be seen as Shampoo without the accumulation of the preconditioners (Bernstein and Newhouse, 2024). For LLM pretraining, the practical choice in 2026 is between AdamW, the safe default, and Muon for the hidden matrices.
+The quality of the gradient itself, how noisy it is, depends on the batch size rather than on the optimizer; the optimizer decides what to do with it. Many other optimizers answer the three questions differently. Adafactor (Shazeer and Stern, 2018) stores the second moment of an $m \times n$ matrix as the outer product of a row vector and a column vector, $m + n$ numbers instead of $mn$; it was used to train T5 and PaLM. 8-bit Adam (Dettmers et al., 2022) stores $m$ and $v$ in 8 bits with one scale per block. Lion (Chen et al., 2023) was found by a program search over update rules: it takes the sign of a mixture of the momentum and the gradient, so that every coordinate moves by exactly $\eta$, and it needs a learning rate 3 to 10 times smaller than AdamW. Shampoo (Gupta et al., 2018) keeps, for each matrix, a left and a right preconditioner of sizes $m \times m$ and $n \times n$, an approximation of the full-matrix version of AdaGrad; SOAP (Vyas et al., 2024) runs Adam in the basis of Shampoo's preconditioners. In the AlgoPerf benchmark of training algorithms (2024), a distributed implementation of Shampoo won the track where hyperparameters can be tuned, and Schedule-Free AdamW (Defazio et al., 2024), which removes the need for a learning rate schedule, won the track without tuning. Muon can be seen as Shampoo without the accumulation of the preconditioners (Bernstein and Newhouse, 2024). For LLM pretraining, the practical choice in 2026 is between AdamW, the safe default, and Muon for the hidden matrices.
 :::
 
 ::: {.lecture .notebook}
@@ -919,7 +913,7 @@ The four gradients have a stable rank between 2 and 5, out of 896 possible direc
 
 ### A race on a small language model
 
-We train a character-level GPT (4 blocks, width 128, 0.8M parameters) on Molière for 300 steps with each optimizer, on the same batches of 32 sequences of 64 characters, with a short warmup and a linear decay of the learning rate. For a fair comparison, each optimizer gets its best learning rate among three. With Muon, the matrices of the blocks use Muon, and the embeddings, the output layer and the LayerNorm gains use AdamW, with the same learning rate thanks to the scaling factor.
+We train a character-level GPT (4 blocks, width 128, 0.8M parameters) on Molière for 300 steps with each optimizer, on the same batches of 32 sequences of 64 characters, with a short warmup and a linear decay of the learning rate. For a fair comparison, each optimizer gets its best learning rate among three. With Muon, the matrices of the blocks use Muon, and the embeddings, the output layer and the LayerNorm gains use AdamW, as in practice: Muon only applies to matrices acting on hidden vectors. Both use the same learning rate, since the Muon update is multiplied by $0.2\sqrt{\max(m, n)}$ to match the size of the updates of Adam (Liu et al., 2025).
 
 ```{python}
 SMALL_DEVICE = "cuda" if DEVICE == "cuda" else "cpu"     # small models train faster on the CPU than on MPS

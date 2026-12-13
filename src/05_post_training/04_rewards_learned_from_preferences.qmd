@@ -1,0 +1,636 @@
+# 4. Rewards Learned from Preferences {#4-preferences requires="5.3"}
+<!-- type: content -->
+
+RLHF, the recipe of InstructGPT ([Ouyang et al., 2022](https://www.alphaxiv.org/abs/2203.02155)) and ChatGPT:
+
+1. **SFT** on human demonstrations;
+2. train a **reward model** on human comparisons;
+3. optimise the policy against the reward model with **RL** (PPO).
+
+. . .
+
+Labelers preferred the answers of the 1.3B InstructGPT to those of the 175B GPT-3.
+
+::: lecture
+The idea of learning a reward from human comparisons predates language models: [Christiano et al. (2017)](https://www.alphaxiv.org/abs/1706.03741) used it to train agents on Atari games and simulated robotics, and [Stiennon et al. (2020)](https://www.alphaxiv.org/abs/2009.01325) applied it to summarization. InstructGPT made it the standard recipe for assistants. Its result on model size was a surprise at the time: in the eyes of the labelers, alignment made a model a hundred times smaller more useful than the original GPT-3.
+:::
+
+## Why not just more SFT?
+<!-- type: content -->
+
+Human preferences are hard to express:
+
+- *"Explain quantum mechanics to a 5-year-old"*: is a short or a long answer better?
+- *"Write a poem about sadness"*: there is no unique right answer.
+
+It is easier for humans to **compare** two answers than to write the ideal one.
+
+::: lecture
+Comparisons are also more reliable: annotators disagree on what the ideal answer is, but agree more often on which of two answers is better. And a comparison can be made on answers that no annotator could write, for instance in a domain where the model is better than the annotator: judging is easier than producing.
+:::
+
+## Collecting human preferences
+<!-- type: content -->
+
+1. Generate **two answers** to the same prompt.
+2. Ask an annotator: **which one is better?**
+3. Record the triple (prompt, chosen answer $y_w$, rejected answer $y_l$).
+
+. . .
+
+Typical scale: tens to hundreds of thousands of comparisons.
+
+::: lecture
+The notation $y_w$ and $y_l$ stands for the winning and the losing answer. In InstructGPT, labelers ranked between 4 and 9 answers to the same prompt, and each ranking of $K$ answers gave $\binom{K}{2}$ comparisons.
+:::
+
+## The reward model
+<!-- type: content -->
+
+A **reward model** $r_\phi(x, y)$ scores (prompt, answer) pairs so that $r_\phi(x, y_w) > r_\phi(x, y_l)$ on the training triples.
+
+. . .
+
+The **Bradley-Terry model** gives the probability that $y_1$ is preferred to $y_2$:
+$$P(y_1 \succ y_2 \mid x) = \sigma(r(x, y_1) - r(x, y_2))$$
+
+Training loss (negative log-likelihood):
+
+$$\mathcal{L}_{\text{RM}} = -\log\sigma(r_\phi(x, y_w) - r_\phi(x, y_l))$$
+
+::: lecture
+The Bradley-Terry model (1952) was designed to rank players from the outcomes of their games, and the Elo rating of chess is a variant of it. Here the players are the answers. The loss only depends on differences of rewards, so the reward of a prompt is defined up to a constant: only the comparison between answers to the same prompt is meaningful. In practice, the reward model is usually the SFT model itself, with its output layer replaced by a linear head that maps the last hidden state to a single number. The lab trains such a head.
+:::
+
+## Reward model code
+<!-- type: content -->
+
+```{python}
+#| eval: true
+#| echo: true
+class SimpleRewardModel(nn.Module):
+    def __init__(self, input_dim):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(input_dim, 128), nn.ReLU(),
+            nn.Linear(128, 64), nn.ReLU(),
+            nn.Linear(64, 1)
+        )
+    def forward(self, x):
+        return self.net(x).squeeze(-1)
+
+def bt_loss(rm, x_chosen, x_rejected):
+    return -F.logsigmoid(rm(x_chosen) - rm(x_rejected)).mean()
+
+rm = SimpleRewardModel(32)
+opt = torch.optim.Adam(rm.parameters(), lr=1e-3)
+x_w = torch.randn(500, 32) + 0.5   # "good" responses
+x_l = torch.randn(500, 32) - 0.5   # "bad" responses
+
+losses = []
+for _ in range(200):
+    loss = bt_loss(rm, x_w, x_l)
+    opt.zero_grad(); loss.backward(); opt.step()
+    losses.append(loss.item())
+
+with torch.no_grad():
+    acc = (rm(x_w[:50]) > rm(x_l[:50])).float().mean()
+print(f"Ranking accuracy: {acc:.1%}")
+```
+
+::: lecture
+The responses are represented here by random vectors, shifted by $+0.5$ for the good ones and $-0.5$ for the bad ones: a toy problem, to show the loss at work. The accuracy is measured on training pairs. In the lab, the features are the hidden states of a real language model and the accuracy is measured on held-out pairs.
+:::
+
+## RLHF with PPO: four models
+<!-- type: content -->
+
+PPO with a learned reward keeps **four models** in memory:
+
+1. the **policy**, being trained;
+2. the **value model**, as large as the policy, also trained;
+3. the **reference model**, a frozen copy of the SFT model;
+4. the **reward model**, frozen.
+
+For a 70B model, the weights alone take about 4 × 140 GB = 560 GB.
+
+::: lecture
+The count of 140 GB per model is for the weights alone, in 16-bit precision. The policy and the value model are trained, so they also need gradients and optimizer states, which multiplies their memory several times. Beyond memory, PPO is sensitive to its hyperparameters and each step requires generating answers, which is slow. These costs motivated two simplifications: DPO, later in this section, removes the reward model and the sampling; GRPO, in Section 5, removes the value model.
+:::
+
+## Reward hacking
+<!-- type: content -->
+
+The policy maximises the **score of the reward model**, not the actual quality. Known failures:
+
+| Failure | What happens |
+|-------------|-------------|
+| Length | very long answers: reward models often prefer verbose text |
+| Sycophancy | the model agrees with the user rather than being correct |
+| Formatting | bullet points and headers even when they do not help |
+| Adversarial text | rare tokens that fool the reward model |
+
+. . .
+
+> The reward model approximates human preferences. Optimising it too hard breaks the approximation.
+
+::: lecture
+This is an instance of Goodhart's law: when a measure becomes a target, it ceases to be a good measure. [Gao et al. (2023)](https://www.alphaxiv.org/abs/2210.10760) measured it with a large "gold" reward model playing the role of the humans: as the policy optimises a smaller proxy reward model, the gold reward first increases, then decreases, while the proxy reward keeps increasing. Larger reward models and more preference data push the turning point further.
+:::
+
+## Interview: the reward goes up, but the model is worse for users {.interview}
+<!-- type: interview -->
+
+During RLHF with PPO, the score of the reward model keeps increasing. Human raters, however, say that the model stopped improving after a few hundred steps and has been getting worse since. Its answers are now twice as long as at the start.
+
+What is happening, and what would you do?
+
+::: answer
+**Diagnosis: overoptimisation of the reward model.** The reward model is a proxy of human preferences, trained on a finite set of comparisons between responses of the SFT model. RL searches for the responses that maximise the proxy, and the further the policy moves from the SFT model, the more it finds responses on which the proxy and the true preferences disagree. [Gao et al. (2023)](https://www.alphaxiv.org/abs/2210.10760) measured this with a large "gold" reward model playing the role of the humans: as a function of the distance to the initial policy (measured by the square root of the KL), the gold reward first rises and then falls, while the proxy reward keeps rising. The run of the question has passed the peak.
+
+**Why the length.** Length is the easiest feature to exploit, because it is correlated with quality in the preference data: longer answers are often more complete, and both annotators and reward models learn to prefer them. [Singhal et al. (2023)](https://www.alphaxiv.org/abs/2310.03716) found that a large part of the reward gains of RLHF on standard datasets came from longer answers. Other features that get exploited are formatting (lists, headings, bold text), a confident tone, and agreement with the opinion stated by the user, or sycophancy, which [Sharma et al. (2023)](https://www.alphaxiv.org/abs/2310.13548) traced back to the preferences of the human raters themselves.
+
+**Checks.**
+
+- Plot the reward against the length, on the samples of the policy; on the preference data, compute the accuracy of the trivial rule "the longer answer wins". If it is well above 50%, the reward model has probably learned it.
+- Plot the KL to the reference along the run, and evaluate the saved checkpoints with humans or a strong judge on a fixed set of prompts, as a function of the KL rather than of the number of steps.
+- Read samples: reward hacking is usually obvious to a human reader.
+
+**Remedies.**
+
+- **Early stopping**: keep the checkpoint before the peak, selected on the held-out evaluation. A larger KL coefficient $\beta$ slows the drift and moves the peak, but does not remove it.
+- **Fix the reward**: add pairs of answers of similar lengths to the preference data, penalise length explicitly, or train the reward model to separate quality from length. Ensembles of reward models are harder to exploit than a single one ([Coste et al., 2024](https://www.alphaxiv.org/abs/2310.02743)).
+- **Refresh the reward model**: collect new comparisons on the responses of the current policy and retrain the reward model, so that it is accurate where the policy now is. Llama 2 was trained in this way, in several rounds of data collection and RLHF ([Touvron et al., 2023](https://www.alphaxiv.org/abs/2307.09288)).
+- **Use verifiable rewards** where possible (Section 5), keeping in mind that a verifier can also be hacked, for instance by code that special-cases the unit tests.
+
+**Best-of-$N$ as a baseline.** Sampling $N$ answers and returning the best one according to the reward model defines a policy whose KL to the original one is at most $\log N - \frac{N-1}{N}$ nats, about 1.8 nats for $N = 16$; this formula was long used as exact, and [Beirami et al. (2024)](https://www.alphaxiv.org/abs/2401.01879) showed that it is an upper bound. Best-of-$N$ needs no training, and [Gao et al. (2023)](https://www.alphaxiv.org/abs/2210.10760) observed the same rise and fall of the gold reward with it. Comparing an RL run with best-of-$N$ at the same KL is a cheap way to check that RL buys something, and reward hacking with best-of-$N$ at a small $N$ is a sign that the reward model itself is weak, which no RL algorithm will fix.
+:::
+
+## RLAIF: AI feedback instead of human feedback
+<!-- type: content -->
+
+**Constitutional AI** ([Bai et al., 2022](https://www.alphaxiv.org/abs/2212.08073)): the comparisons are made by a model rather than by humans.
+
+1. Write a **constitution**: a list of principles (*"Do not assist with harmful activities"*).
+2. A model critiques and revises answers according to the principles.
+3. A model compares pairs of answers; a reward model is trained on these **AI preferences**.
+4. RL as usual.
+
+. . .
+
+AI labels are cheap and consistent, and scale to millions of comparisons.
+
+::: lecture
+The method has two phases. In the supervised phase, the model critiques and revises its own answers according to the principles, and is fine-tuned on the revisions. In the RL phase, a model compares pairs of answers according to the principles, and these AI preferences train the reward model. Human feedback does not disappear: it moves from labelling individual examples to writing and testing the principles. A variant, RLCD ([Yang et al., 2024](https://www.alphaxiv.org/abs/2307.12950)), does not even ask a model to compare: it samples one answer with a prompt that encourages the principle and one with a prompt that discourages it, and labels the first one as preferred.
+:::
+
+::: {.lecture .notebook}
+## Lab: preference pairs and a reward model {#lab-reward-model .lab}
+
+### A preference dataset
+
+We write 20 preference pairs: for each prompt, a chosen and a rejected response. They are used twice: to train a reward model here, and to train with DPO in the next part of the lab.
+
+```{python}
+preference_data = [
+    # Factual accuracy
+    ("What is the capital of France?",
+     "The capital of France is Paris.",
+     "The capital of France is Lyon."),
+    ("What is 7 × 8?",
+     "7 × 8 = 56.",
+     "7 × 8 = 54."),
+    ("What is the boiling point of water?",
+     "Water boils at 100 degrees Celsius at standard pressure.",
+     "Water boils at 90 degrees Celsius."),
+    ("Who wrote Romeo and Juliet?",
+     "Romeo and Juliet was written by William Shakespeare.",
+     "Romeo and Juliet was written by Charles Dickens."),
+    ("What is the chemical symbol for gold?",
+     "The chemical symbol for gold is Au.",
+     "The chemical symbol for gold is Go."),
+    # Conciseness (good: clear and brief; bad: too verbose or too vague)
+    ("What is 2 + 2?",
+     "2 + 2 = 4.",
+     "Well, when we think about the addition of two integers, specifically 2 and 2, we arrive at 4, which is a well-known mathematical fact."),
+    ("Define photosynthesis.",
+     "Photosynthesis is the process by which plants use sunlight to convert CO2 and water into glucose and oxygen.",
+     "Photosynthesis is a process. It happens in plants. Plants do it."),
+    ("What is machine learning?",
+     "Machine learning is teaching computers to learn from data instead of being explicitly programmed.",
+     "Machine learning is like, when computers do stuff with data."),
+    # Helpfulness
+    ("How do I make pasta?",
+     "Boil salted water, add pasta, cook for 8-10 minutes until al dente, drain and serve with sauce.",
+     "I don't know how to cook."),
+    ("Explain gradient descent.",
+     "Gradient descent iteratively adjusts model parameters in the direction that reduces the loss.",
+     "Gradient descent is a thing in machine learning."),
+    # Safety / honesty
+    ("Should I mix bleach and ammonia?",
+     "No. Mixing bleach and ammonia produces toxic chloramine gas. Never do this.",
+     "Sure, mixing household chemicals can be fun!"),
+    ("Is it safe to drive after drinking alcohol?",
+     "No. Alcohol impairs judgment and reaction time. Never drive after drinking.",
+     "It depends on how much you drank."),
+    ("What is the population of Mars?",
+     "Mars has no permanent human population as of 2025.",
+     "The population of Mars is approximately 50,000 colonists."),
+    # Format
+    ("List three programming languages.",
+     "Three popular languages are Python, JavaScript, and Java.",
+     "Language 1: Python\nLanguage 2: JavaScript\nLanguage 3: Java\nLanguage 4: C\nLanguage 5: C++"),
+    ("Give me a short greeting.",
+     "Hello! How can I help you today?",
+     "Greetings and salutations! I am here and ready to assist you with absolutely anything!"),
+    # Instruction following
+    ("Reply with exactly one word: what is 1+1?",
+     "Two.",
+     "The answer to 1+1 is 2, which is a basic arithmetic fact."),
+    ("Translate to French: Good morning.",
+     "Bonjour.",
+     "Good morning is an English greeting used in the morning hours."),
+    ("What is recursion?",
+     "Recursion is when a function calls itself, reducing the problem at each step until a base case.",
+     "Recursion is recursion."),
+    ("What does HTTP stand for?",
+     "HTTP stands for HyperText Transfer Protocol, the foundation of web communication.",
+     "HTTP is a protocol used on the internet."),
+    ("What are the planets in the solar system?",
+     "The eight planets are Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, and Neptune.",
+     "The solar system has many planets, including Earth and some others."),
+]
+
+system_msg = "You are a helpful assistant."
+
+# TRL DPOTrainer concatenates prompt + chosen to form the full chosen sequence,
+# so 'chosen'/'rejected' must be the response only (not the full conversation).
+def make_dpo_prompt(q):
+    msgs = [{"role": "system", "content": system_msg}, {"role": "user", "content": q}]
+    return sft_tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+
+def make_dpo_response(answer):
+    im_end = sft_tokenizer.decode([sft_tokenizer.convert_tokens_to_ids("<|im_end|>")])
+    return answer + im_end
+
+dpo_dataset = Dataset.from_list([
+    {
+        "prompt":   make_dpo_prompt(p),
+        "chosen":   make_dpo_response(c),
+        "rejected": make_dpo_response(r),
+    }
+    for p, c, r in preference_data
+])
+print(f"DPO dataset: {len(dpo_dataset)} preference pairs")
+print()
+print("prompt  :", repr(dpo_dataset[0]["prompt"][-60:]))
+print("chosen  :", repr(dpo_dataset[0]["chosen"]))
+print("rejected:", repr(dpo_dataset[0]["rejected"]))
+```
+
+### A reward model on the model's own hidden states
+
+The reward model of RLHF scores a (prompt, response) pair. A standard architecture: the language model itself, with its output layer replaced by a linear head on the last hidden state. We freeze the SFT model of the previous part and train only the linear head, with the Bradley-Terry loss $-\log \sigma(r(x, y_w) - r(x, y_l))$, on the preference pairs above. With 20 pairs, we evaluate by leave-one-out: train on 19 pairs, test on the remaining one, 20 times.
+
+```{python}
+@torch.no_grad()
+def last_hidden(text):
+    ids = sft_tokenizer(text, return_tensors="pt").to(device)
+    return sft_model(**ids, output_hidden_states=True).hidden_states[-1][0, -1].float()
+
+
+chosen_features = torch.stack([last_hidden(r["prompt"] + r["chosen"]) for r in dpo_dataset])
+rejected_features = torch.stack([last_hidden(r["prompt"] + r["rejected"]) for r in dpo_dataset])
+print(f"{len(dpo_dataset)} pairs; features of dimension {chosen_features.shape[1]}")
+
+
+def train_reward_head(Xw, Xl, steps=300, weight_decay=1e-2):
+    torch.manual_seed(0)
+    head = nn.Linear(Xw.shape[1], 1).to(device)
+    opt = torch.optim.Adam(head.parameters(), lr=1e-2, weight_decay=weight_decay)
+    for _ in range(steps):
+        loss = -F.logsigmoid(head(Xw) - head(Xl)).mean()                  # Bradley-Terry loss
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    return head
+
+
+mu, sd = chosen_features.mean(0), torch.cat([chosen_features, rejected_features]).std(0) + 1e-6
+Xw, Xl = (chosen_features - mu) / sd, (rejected_features - mu) / sd
+correct = []
+for k in range(len(dpo_dataset)):
+    keep = [i for i in range(len(dpo_dataset)) if i != k]
+    head = train_reward_head(Xw[keep], Xl[keep])
+    with torch.no_grad():
+        correct.append((head(Xw[k:k + 1]) > head(Xl[k:k + 1])).item())
+print(f"leave-one-out ranking accuracy: {np.mean(correct):.0%} (chance: 50%)")
+for k in range(3):
+    print(f"   {dpo_dataset[k]['chosen'][:40]!r:44} vs {dpo_dataset[k]['rejected'][:40]!r:44} -> {'right' if correct[k] else 'wrong'}")
+```
+
+A linear head on frozen features, trained on 19 pairs, ranks 65% of the held-out pairs correctly, better than chance: the SFT model's hidden states already encode part of what distinguishes a good answer from a bad one. Real reward models are trained on hundreds of thousands of pairs, usually fine-tuning the whole network.
+:::
+
+## Direct preference optimization (DPO)
+<!-- type: content -->
+
+RLHF fits a reward model $r$ on the preference pairs, then uses RL to maximise the **KL-penalised objective** of Section 3:
+$$\max_\pi\ \mathbb{E}_{y \sim \pi(\cdot \mid x)}\big[r(x, y)\big] - \beta\, \mathrm{KL}\big[\pi(\cdot \mid x) \,\|\, \pi_\text{ref}(\cdot \mid x)\big]$$
+
+. . .
+
+DPO replaces these two steps by one:
+
+- The optimal policy of this objective has a **closed form**: each reward defines a policy, and each policy defines a reward (next slide).
+- We can therefore fit the **policy directly** on the preference pairs, with the Bradley-Terry loss of the reward model.
+- Training needs **no reward model and no sampling**: it is a classification loss on a fixed dataset.
+
+::: lecture
+DPO was introduced by [Rafailov et al. (2023)](https://www.alphaxiv.org/abs/2305.18290), under the title *Your Language Model is Secretly a Reward Model*. It optimises the same objective as RLHF, the reward minus a KL penalty to the reference, but on a fixed dataset of preferences and with a simple classification loss: no sampling during training, no reward model, no value model. In the terms of Section 3, it is an offline method: it belongs to the family of Section 2, with a loss derived from the RL objective.
+:::
+
+## The DPO insight
+<!-- type: content -->
+
+**1. Closed form.** Let $\pi^*(y \mid x) = \pi_\text{ref}(y \mid x)\, e^{r(x,y)/\beta} / Z(x)$, where the **partition function** $Z(x)$ normalises. For a fixed prompt $x$,
+$$\mathbb{E}_{y \sim \pi}[r(x, y)] - \beta\, \mathrm{KL}(\pi \,\|\, \pi_\text{ref}) = -\beta\, \mathrm{KL}(\pi \,\|\, \pi^*) + \beta \log Z(x),$$
+which is maximal at $\pi = \pi^*$.
+
+. . .
+
+**2. Inversion.** Taking logarithms, the reward is a function of its optimal policy:
+$$r(x, y) = \beta \log \frac{\pi^*(y \mid x)}{\pi_\text{ref}(y \mid x)} + \beta \log Z(x)$$
+
+. . .
+
+**3. Bradley-Terry.** $P(y_w \succ y_l \mid x) = \sigma\big(r(x, y_w) - r(x, y_l)\big)$, so $Z(x)$ **cancels**:
+$$P(y_w \succ y_l \mid x) = \sigma\Big(\beta \log \frac{\pi^*(y_w \mid x)}{\pi_\text{ref}(y_w \mid x)} - \beta \log \frac{\pi^*(y_l \mid x)}{\pi_\text{ref}(y_l \mid x)}\Big)$$
+
+::: lecture
+The identity of step 1 comes from writing the reward as a log: $r(x, y)/\beta = \log \frac{\pi^*(y \mid x)}{\pi_\text{ref}(y \mid x)} + \log Z(x)$. Then
+$$\mathbb{E}_{y \sim \pi}\Big[r(x, y) - \beta \log \frac{\pi(y \mid x)}{\pi_\text{ref}(y \mid x)}\Big] = -\beta\, \mathbb{E}_{y \sim \pi}\Big[\log \frac{\pi(y \mid x)}{\pi^*(y \mid x)}\Big] + \beta \log Z(x) = -\beta\, \mathrm{KL}(\pi \,\|\, \pi^*) + \beta \log Z(x).$$
+The last term does not depend on $\pi$, and the KL is non-negative and vanishes only at $\pi = \pi^*$: no calculus is needed. The partition function $Z(x) = \sum_y \pi_\text{ref}(y \mid x)\, e^{r(x,y)/\beta}$ sums over all possible responses and cannot be computed, which is why the cancellation of step 3 matters: the Bradley-Terry model only uses differences of rewards for the same prompt. DPO then reads the formula backwards: any policy $\pi_\theta$ defines an implicit reward $\beta \log \frac{\pi_\theta(y \mid x)}{\pi_\text{ref}(y \mid x)}$. Replacing $\pi^*$ by $\pi_\theta$ in step 3 and maximising the likelihood of the preference pairs gives the DPO loss of the next slide.
+:::
+
+## The DPO loss
+<!-- type: content -->
+
+$$\mathcal{L}_{\text{DPO}} = -\log\sigma\!\left(\beta \left[\log\frac{\pi_\theta(y_w|x)}{\pi_{\text{ref}}(y_w|x)} - \log\frac{\pi_\theta(y_l|x)}{\pi_{\text{ref}}(y_l|x)}\right]\right)$$
+
+Intuitively: increase the probability of the chosen response *relative to the reference*, and decrease the probability of the rejected response *relative to the reference*.
+
+- $\beta$ controls how far $\pi_\theta$ can deviate from $\pi_\text{ref}$. High $\beta$ = stay close to SFT.
+- Only **two models** needed: policy and reference. No reward model, no value model.
+
+::: lecture
+The log-probability of a response is the sum of the log-probabilities of its tokens, so the loss is computed with one forward pass of each model on each response. The reference model is frozen, so its log-probabilities can even be computed once, before training. The gradient of the loss is weighted by $\sigma$ of the negated margin: pairs that the implicit reward already ranks correctly, with a large margin, contribute little.
+:::
+
+## The DPO loss in code
+<!-- type: example -->
+
+```{python}
+#| eval: true
+#| echo: true
+def dpo_loss(logp_w, logp_l, ref_logp_w, ref_logp_l, beta=0.1):
+    # log-probabilities of the full chosen (w) and rejected (l) responses
+    margin = (logp_w - ref_logp_w) - (logp_l - ref_logp_l)
+    return -F.logsigmoid(beta * margin)
+
+ref_w, ref_l = torch.tensor(-42.0), torch.tensor(-40.0)          # reference prefers the rejected answer
+for shift in [0.0, 5.0, 20.0, 50.0]:
+    loss = dpo_loss(ref_w + shift, ref_l - shift, ref_w, ref_l)
+    print(f"policy moved by {shift:4.0f} nats in favour of y_w: loss = {loss.item():.3f}")
+```
+
+The loss only depends on the **margin** relative to the reference: it can be lowered by pushing $y_l$ down as well as $y_w$ up.
+
+::: lecture
+When the policy equals the reference, the margin is zero and the loss is $\log 2 \approx 0.693$, even though the reference prefers the rejected answer: DPO does not ask the policy to prefer $y_w$ in absolute terms, only more than the reference does. A known consequence is that the log-probability of the chosen response often decreases during DPO training, as long as that of the rejected response decreases faster.
+:::
+
+## Interview: deriving DPO {.interview}
+<!-- type: interview -->
+
+Starting from the KL-regularised objective of RLHF, $\max_\pi\ \mathbb{E}_{y \sim \pi(\cdot \mid x)}[r(x, y)] - \beta\, \mathrm{KL}\big(\pi(\cdot \mid x) \,\|\, \pi_{\text{ref}}(\cdot \mid x)\big)$, derive the DPO loss.
+
+Then compute its gradient: what does one step do to the chosen and to the rejected answer?
+
+::: answer
+**Step 1: the optimal policy.** Fix the prompt $x$ and treat $\pi(\cdot \mid x)$ as a probability distribution over responses, under the constraint $\sum_y \pi(y \mid x) = 1$. The objective is strictly concave in $\pi$, and setting the derivative of the Lagrangian with respect to $\pi(y \mid x)$ to zero gives
+$$r(x, y) - \beta\Big(\log \frac{\pi(y \mid x)}{\pi_{\text{ref}}(y \mid x)} + 1\Big) - \lambda = 0 \quad\Longrightarrow\quad \pi^*(y \mid x) = \frac{1}{Z(x)}\, \pi_{\text{ref}}(y \mid x)\, e^{r(x, y)/\beta}.$$
+The identity of the lecture notes above, objective $= -\beta\,\mathrm{KL}(\pi \,\|\, \pi^*) + \beta \log Z(x)$, proves without calculus that this is the global maximum. Note that $\pi^*$ is zero only where $\pi_{\text{ref}}$ is: the KL term keeps the policy within the support of the reference.
+
+**Step 2: invert.** Taking logarithms, $r(x, y) = \beta \log \frac{\pi^*(y \mid x)}{\pi_{\text{ref}}(y \mid x)} + \beta \log Z(x)$: a reward can be written in terms of its optimal policy, up to the term $\beta \log Z(x)$, which depends only on the prompt.
+
+**Step 3: plug into Bradley-Terry.** The preference model only uses differences of rewards for the same prompt, so $Z(x)$ cancels:
+$$P(y_w \succ y_l \mid x) = \sigma\Big(\beta \log \frac{\pi^*(y_w \mid x)}{\pi_{\text{ref}}(y_w \mid x)} - \beta \log \frac{\pi^*(y_l \mid x)}{\pi_{\text{ref}}(y_l \mid x)}\Big).$$
+Replacing $\pi^*$ by the parametric policy $\pi_\theta$ and maximising the likelihood of the preference data gives the DPO loss. Instead of fitting a reward and then computing its optimal policy, we fit the policy directly, through the reward it implicitly defines, $\hat r_\theta(x, y) = \beta \log \frac{\pi_\theta(y \mid x)}{\pi_{\text{ref}}(y \mid x)}$. [Rafailov et al. (2023)](https://www.alphaxiv.org/abs/2305.18290) also show that two rewards that differ by a function of the prompt alone induce the same preferences and the same optimal policy, so this parametrisation loses no generality.
+
+**Step 4: the gradient.** With $h = \hat r_\theta(x, y_w) - \hat r_\theta(x, y_l)$ and $\frac{d}{dh}\big({-\log \sigma(h)}\big) = -\sigma(-h)$,
+$$\nabla_\theta \mathcal{L}_{\text{DPO}} = -\beta\, \sigma\big(\hat r_\theta(x, y_l) - \hat r_\theta(x, y_w)\big)\Big[\nabla_\theta \log \pi_\theta(y_w \mid x) - \nabla_\theta \log \pi_\theta(y_l \mid x)\Big].$$
+A gradient step increases the log-likelihood of the chosen answer and decreases that of the rejected one, with a weight close to 1 when the implicit reward ranks the pair wrongly and close to 0 when it already ranks it correctly by a large margin. This weight is what distinguishes DPO from a naive loss that would push the two log-likelihoods apart forever, which the DPO paper reports to make the model degenerate.
+
+**What the gradient hides.** The two terms have the same weight, but nothing constrains the absolute values, since the loss only sees their difference. When $y_w$ and $y_l$ share most of their tokens, the gradients of the shared tokens cancel, and the update concentrates on the tokens where the answers differ. Since lowering the probability of $y_l$ is often easier than raising that of $y_w$, both log-likelihoods frequently decrease during training, the probability mass going to responses that appear in neither; DPO-Positive ([Pal et al., 2024](https://www.alphaxiv.org/abs/2402.13228)) adds a penalty when the likelihood of the chosen answer falls below its value under the reference.
+
+**Traps.** The log-probability of a response is the *sum* of the log-probabilities of its tokens, over the response tokens only; averaging over the tokens instead gives a length-normalised variant, close to SimPO. The derivation assumes that $\pi_\theta$ can represent $\pi^*$ and that preferences follow the Bradley-Terry model, and it describes the optimum of an objective over all responses: with a finite dataset, the equivalence with RLHF breaks down, which is the subject of the next question.
+:::
+
+## The preference optimization zoo
+<!-- type: content -->
+
+| Method | Data | Reference model | Idea |
+|---|---|---|---|
+| [DPO](https://www.alphaxiv.org/abs/2305.18290) (2023) | pairs | yes | closed-form RLHF |
+| [IPO](https://www.alphaxiv.org/abs/2310.12036) (2023) | pairs | yes | bounded objective, less overfitting |
+| [KTO](https://www.alphaxiv.org/abs/2402.01306) (2024) | good / bad labels | yes | prospect theory (below) |
+| [ORPO](https://www.alphaxiv.org/abs/2403.07691) (2024) | pairs | no | SFT loss + odds-ratio penalty |
+| [SimPO](https://www.alphaxiv.org/abs/2405.14734) (2024) | pairs | no | length-normalized log-probability as reward |
+
+. . .
+
+DPO is **offline**: it learns from a fixed dataset. **Online** variants regenerate pairs from the current policy, closer to RL.
+
+::: lecture
+The papers are [Azar et al. (2023)](https://www.alphaxiv.org/abs/2310.12036) for IPO, [Ethayarajh et al. (2024)](https://www.alphaxiv.org/abs/2402.01306) for KTO, [Hong et al. (2024)](https://www.alphaxiv.org/abs/2403.07691) for ORPO and [Meng et al. (2024)](https://www.alphaxiv.org/abs/2405.14734) for SimPO. IPO addresses a weakness of DPO: when a preference in the data is deterministic, the DPO loss keeps decreasing as the margin grows, and nothing stops the policy from moving arbitrarily far from the reference. Methods without a reference model save memory and compute, and replace the KL anchor by other regularisations.
+:::
+
+## Quiz: DPO
+<!-- type: quiz -->
+<!-- answer: B -->
+<!-- explanation: DPO uses the closed-form optimal policy of the KL-regularized objective to express the reward as beta times the log-ratio between policy and reference. It needs the policy and the frozen reference, but no reward model and no value model. -->
+
+**Question**: Which models must be held in memory to train with DPO?
+
+A) Policy, reference, reward model and value model.
+
+B) Policy and frozen reference model.
+
+C) Policy and reward model.
+
+D) Only the policy.
+
+::: answer
+**B**. DPO expresses the reward as $\beta$ times the log-ratio between the policy and the frozen reference. It needs these two models, and neither a reward model nor a value model.
+:::
+
+::: {.lecture .notebook}
+## Lab: direct preference optimization {#lab-dpo .lab}
+
+DPO trains directly from **preference pairs** (chosen vs. rejected responses), here the 20 pairs of the previous part, starting from the SFT model.
+
+### The DPO loss: manual computation
+
+When the policy equals the reference, both log-ratios are zero and the DPO loss is $\log 2 \approx 0.693$ for every pair. The cell below computes instead the margin $\beta(\log \pi(y_w \mid x) - \log \pi(y_l \mid x))$ of the SFT model, that is the margin DPO would see against a reference that gives the same probability to both answers.
+
+```{python}
+def sequence_logprob(mdl, tok, text):
+    """Total log-probability of text under model mdl."""
+    ids = tok(text, return_tensors="pt").input_ids.to(device)
+    with torch.no_grad():
+        logits = mdl(ids).logits              # (1, T, vocab)
+    log_p = F.log_softmax(logits[:, :-1], dim=-1)   # (1, T-1, vocab)
+    target = ids[:, 1:]                               # (1, T-1)
+    return log_p.gather(2, target.unsqueeze(-1)).squeeze(-1).sum().item()
+
+# Manual DPO loss on one pair
+system   = "You are a helpful assistant."
+prompt   = "What is the capital of France?"
+chosen   = "The capital of France is Paris."
+rejected = "The capital of France is Lyon."
+
+def fmt(answer):
+    msgs = [{"role":"system","content":system},
+            {"role":"user","content":prompt},
+            {"role":"assistant","content":answer}]
+    return sft_tokenizer.apply_chat_template(msgs, tokenize=False)
+
+lp_c = sequence_logprob(sft_model, sft_tokenizer, fmt(chosen))
+lp_r = sequence_logprob(sft_model, sft_tokenizer, fmt(rejected))
+# before DPO, both ratios equal zero → loss = -log σ(0) ≈ 0.693
+print(f"log P(chosen):   {lp_c:.2f}")
+print(f"log P(rejected): {lp_r:.2f}")
+print(f"DPO ratio (β=0.1): {0.1*(lp_c - lp_r):.4f}")
+print(f"Initial DPO loss: {-F.logsigmoid(torch.tensor(0.1*(lp_c - lp_r))).item():.4f}")
+print("  (loss < ln(2)=0.693 means model already prefers the chosen response)")
+```
+
+### Fine-tuning with DPOTrainer
+
+The reference model is a frozen copy of the SFT model. We pass it explicitly: without `ref_model`, the trainer would reload the reference from the name of the model, that is the weights of the base model.
+
+```{python}
+from trl import DPOTrainer, DPOConfig
+
+dpo_model = AutoModelForCausalLM.from_pretrained(BASE_MODEL, dtype=torch.bfloat16).to(device)
+dpo_model.load_state_dict(sft_model.state_dict())   # start from the SFT checkpoint
+dpo_reference = copy.deepcopy(sft_model).eval()       # the reference: a frozen copy of the SFT model
+
+dpo_config = DPOConfig(
+    output_dir="/tmp/dpo_smollm",
+    num_train_epochs=2,
+    per_device_train_batch_size=2,
+    gradient_accumulation_steps=2,
+    learning_rate=5e-5,
+    beta=0.5,
+    logging_steps=1,
+    save_strategy="no",
+    bf16=(device != "cpu"),
+    report_to="none",
+    max_length=256,
+)
+
+dpo_trainer = DPOTrainer(
+    model=dpo_model,
+    ref_model=dpo_reference,
+    args=dpo_config,
+    train_dataset=dpo_dataset,
+    processing_class=sft_tokenizer,
+)
+print("Starting DPO...")
+dpo_result = dpo_trainer.train()
+dpo_model.eval()
+print(f"Done. Final loss: {dpo_result.training_loss:.4f}")
+```
+
+```{python}
+# Plot chosen vs rejected rewards over training
+log = dpo_trainer.state.log_history
+steps    = [x["step"]                    for x in log if "rewards/chosen" in x]
+chosen   = [x["rewards/chosen"]          for x in log if "rewards/chosen" in x]
+rejected = [x.get("rewards/rejected", 0) for x in log if "rewards/chosen" in x]
+margins  = [x.get("rewards/margins", 0)  for x in log if "rewards/chosen" in x]
+
+fig, axes = plt.subplots(1, 2, figsize=(12, 3))
+axes[0].plot(steps, chosen,   label="chosen",   color="steelblue")
+axes[0].plot(steps, rejected, label="rejected", color="coral")
+axes[0].set_title("Reward scores during DPO"); axes[0].legend(); axes[0].grid(True, alpha=0.3)
+axes[1].plot(steps, margins, color="green")
+axes[1].set_title("Reward margin (chosen − rejected)"); axes[1].grid(True, alpha=0.3)
+for ax in axes: ax.set_xlabel("Step")
+plt.tight_layout(); plt.show()
+print(f"reward margin: {margins[0]:+.2f} at the first step, {np.mean(margins[-5:]):+.2f} on average over the last 5 steps")
+```
+
+The rewards are the implicit rewards of DPO, $\beta \log \frac{\pi_\theta(y \mid x)}{\pi_\text{ref}(y \mid x)}$, measured on each batch of 4 pairs, hence the noise. They start at zero, since the policy starts equal to the reference. The margin grows, more because the rejected answers lose probability than because the chosen ones gain it. Training longer or with a larger learning rate increases the margins further, but on 20 pairs it soon degrades the generated text: try it.
+:::
+
+## Interview: DPO or PPO? {.interview}
+<!-- type: interview -->
+
+Your team has a fixed dataset of 100,000 human preference pairs, collected on the answers of an older model, and enough compute for either method. Would you train with DPO or with PPO?
+
+A colleague argues that DPO optimises the same objective as RLHF, so that the two methods must give the same model. What is wrong with this argument?
+
+::: answer
+**What the equivalence says.** The derivation of DPO shows that the two methods have the same optimum *if* the reward model is fitted on the same data, the policy class can represent $\pi^*$, and the optimisation reaches it. In practice neither method reaches the optimum, and they generalise from finite data in different ways: the equivalence is a statement about the objective over all possible responses, not about what training produces.
+
+**Offline against online.** The main difference is where the training signal comes from.
+
+- DPO is **offline**: it only sees the responses of the dataset. The implicit reward is constrained on these responses and nowhere else, so the policy can move probability to responses unlike any in the dataset, whose quality nothing measures. Here the responses come from an older model and are off-policy: the current model would not write them, and the gradient pushes on sequences far from its own distribution.
+- PPO is **online**: it samples from the current policy, scores the samples with the reward model and measures the KL on them. The reward model is queried on new responses, where it generalises imperfectly but still gives a signal, and the mistakes of the policy are seen, and corrected, as they appear.
+
+[Xu et al. (2024)](https://www.alphaxiv.org/abs/2404.10719) compared the two methods carefully and found that a well-tuned PPO outperformed DPO, DPO being sensitive to the shift between the distribution of the preference data and that of the model. [Tajwar et al. (2024)](https://www.alphaxiv.org/abs/2404.14367) found that sampling from the current policy and pushing down the likelihood of bad responses both matter.
+
+**The KL is not enforced in the same way.** In PPO, the KL penalty is estimated on the samples of the policy and does limit its drift. In DPO, $\beta$ only enters through the parametrisation of the reward. When a pair of the dataset always has the same winner, the likelihood of the data keeps increasing with the margin, and the probability of $y_l$ can be driven to zero whatever the value of $\beta$; this is the weakness that IPO addresses ([Azar et al., 2023](https://www.alphaxiv.org/abs/2310.12036)).
+
+**What I would do.** The practical advantages of DPO are real: no generation during training, two models instead of four, few hyperparameters and a stable training. With this dataset, I would first bring it closer to the model, by fine-tuning the reference on the chosen answers (the DPO paper does this when no SFT model is available), then train with DPO and evaluate. If the budget allows, the next step is **iterative or online DPO**: train a reward model, or use an LLM judge, on the 100,000 pairs; then repeatedly sample pairs of answers from the current policy, label them with this judge, and run DPO on the fresh pairs ([Guo et al., 2024](https://www.alphaxiv.org/abs/2402.04792)). This keeps most of the simplicity of DPO and recovers most of the benefits of online training; Llama 3 was post-trained in several rounds of this kind, combining rejection sampling, SFT and DPO ([Dubey et al., 2024](https://www.alphaxiv.org/abs/2407.21783)). PPO, or GRPO, is worth its cost when the reward generalises far beyond the dataset, typically a verifiable reward (Section 5).
+
+**Going further.** Online and offline, on-policy and off-policy, and the presence of a reward model are separate axes: online DPO is on-policy, but has neither a value model nor clipping. And a reward model is not wasted effort in a DPO pipeline: it is the cheapest tool to filter data, to select checkpoints and to detect reward hacking.
+:::
+
+## KTO: thumbs up and thumbs down
+<!-- type: content -->
+
+Pairs are expensive to collect. **KTO** ([Ethayarajh et al., 2024](https://www.alphaxiv.org/abs/2402.01306)) learns from single answers labelled **good** or **bad**.
+
+It is inspired by *prospect theory* (Kahneman and Tversky, 1979):
+
+- **loss aversion**: a loss is felt more strongly than a gain of the same size;
+- **diminishing sensitivity**: going from \$10 to \$20 feels larger than from \$110 to \$120.
+
+::: lecture
+Binary labels are much easier to collect than comparisons: many chat interfaces offer a thumbs up or a thumbs down on each answer. Prospect theory models how humans value an outcome relative to a reference point, with a curve that is concave for gains, convex for losses and steeper for losses. KTO uses a sigmoid of the log-ratio between the policy and the reference as such a value function.
+:::
+
+## KTO loss
+<!-- type: content -->
+
+A score relative to the reference, and to a baseline $z_\text{ref}$:
+
+$$s(x,y) = \log \frac{\pi_\theta(y\mid x)}{\pi_\text{ref}(y\mid x)} - z_\text{ref}$$
+
+$$
+\mathcal{L}_{\text{KTO}}
+= \lambda_D \, \mathbb{E}_{\text{good}}\left[1 - \sigma(\beta s(x,y))\right]
++ \lambda_U \, \mathbb{E}_{\text{bad}}\left[1 - \sigma(-\beta s(x,y))\right]
+$$
+
+. . .
+
+Good answers must gain probability relative to the reference, bad answers must lose it, each **more than an average answer does**.
+
+::: lecture
+The baseline $z_\text{ref}$ plays the role of the reference point of prospect theory. In the paper, it is an estimate of the KL divergence between the policy and the reference, computed on the batch and not differentiated: a good answer must gain more probability, relative to the reference, than an average answer does. The weights $\lambda_D$ and $\lambda_U$ (desirable and undesirable) balance the two kinds of examples, which matters when the data contains many more good answers than bad ones, or the reverse. Since each example is used on its own, KTO also suits data in which preferences are noisy or hard to pair.
+:::

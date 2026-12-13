@@ -1,0 +1,56 @@
+# 0. Lifecycle of a Language Model {#0-lifecycle requires="1 3 4"}
+<!-- type: content -->
+
+Three phases:
+
+| Phase | What happens |
+|---|---|
+| Pre-training | next-token prediction on a very large corpus |
+| Post-training | the model becomes an assistant |
+| Inference | autoregressive generation, token by token |
+
+::: lecture
+The previous parts of the course built the architecture (Parts 1 and 2), the tokenizer (Part 3) and the pre-training recipe (Part 4). This part is about the second phase: how a model that predicts text becomes an assistant that follows instructions. Inference, the third phase, uses the same autoregressive generation in all cases; what changes is the distribution the model samples from.
+:::
+
+## Pre-training
+<!-- type: content -->
+
+Train on hundreds of billions to trillions of tokens with **next-token prediction**.
+
+- The model learns the structure of language, facts about the world, and some form of reasoning.
+- The compute is large: over thousands of GPU-days.
+- The result is a **base model**, also called **foundation model**: it can generate text but not solve tasks.
+
+::: lecture
+Almost everything the model knows is acquired during pre-training. Post-training changes the behaviour of the model much more than its knowledge: it selects, among all the continuations the base model finds plausible, those that an assistant should produce.
+:::
+
+## Some statistics on model size
+<!-- type: content -->
+
+  Model                    Year   Parameters   Training tokens
+  ------------------------ ------ ------------ ----------------
+  GPT-2                    2019   1.5B         ~10B
+  GPT-3                    2020   175B         300B
+  Llama 3 (largest)        2024   405B         15T
+  DeepSeek-V3              2024   671B (MoE)   14T
+  Llama 4 Maverick         2025   400B (MoE)   22T
+
+::: lecture
+The number of training tokens has grown faster than the number of parameters. The Chinchilla analysis ([Hoffmann et al., 2022](https://www.alphaxiv.org/abs/2203.15556)) suggested about 20 tokens per parameter for a compute-optimal model; Llama 3 405B was trained on nearly 40 tokens per parameter, and smaller models are trained far beyond that ratio, because a smaller model is cheaper to serve. For the mixtures of experts (MoE), only a fraction of the parameters is active for each token.
+:::
+
+## Post-training
+<!-- type: content -->
+
+Post-training turns the base model into an assistant. What it can do depends on the data we have:
+
+- **labels**: answers written by humans or by other models, comparisons between answers;
+- **rewards**: a score computed on the answers of the model itself.
+
+It costs far less compute than pre-training.
+
+::: lecture
+To give an order of magnitude, the technical report of [DeepSeek-V3](https://www.alphaxiv.org/abs/2412.19437) (2024) counts about 2.7 million H800 GPU hours for pre-training and about 5,000 for post-training. This ratio is changing with reasoning models, whose reinforcement learning phase can take a large share of the total budget. Post-training also relies on data that is expensive to produce: demonstrations written by experts, comparisons made by annotators, problems with checked answers, or the outputs of stronger models. The lecture is organised by this data: what we can do with labels (Section 2), then with rewards of different kinds (Sections 3 to 7).
+:::

@@ -1,0 +1,211 @@
+# 1. What is Alignment? {#1-alignment}
+<!-- type: content -->
+
+A **base model** completes text, it cannot solve tasks. If we ask *"What is the capital of France?"*, it might reply:
+
+> *"...is a question often posed on French geography quizzes. The answer, of course, depends on the era..."*
+
+It continues the text the way similar texts continued in its training data.
+
+::: lecture
+On the web, a question is often followed by other questions (a quiz, a forum thread, an exam), or by an article that discusses it. A base model reproduces these patterns. The lab shows the difference on a small model: the base model and its instruct version give very different continuations of the same prompt.
+:::
+
+## The alignment problem
+<!-- type: content -->
+
+**Alignment** trains the model to be **helpful, harmless and honest** (the "3 H" of [Askell et al., 2021](https://www.alphaxiv.org/abs/2112.00861)).
+
+> These three objectives are very hard to define mathematically.
+
+::: lecture
+The three criteria can conflict: the most helpful answer to a dangerous request is a harmful one, and a model that refuses everything is harmless but useless. Post-training has to find a balance, and most of the methods of this lecture learn it from human judgements rather than from explicit rules.
+:::
+
+## Chat templates
+<!-- type: content -->
+
+An assistant is fine-tuned on conversations in a fixed format. Every model family defines its own:
+
+```
+<|im_start|>system
+You are a helpful assistant.
+<|im_end|>
+<|im_start|>user
+What is the capital of France?
+<|im_end|>
+<|im_start|>assistant
+The capital of France is Paris.
+<|im_end|>
+```
+
+. . .
+
+This is the **ChatML** format (Qwen, SmolLM, ...). Llama 2 used `[INST]...[/INST]` instead.
+
+If we do not follow the model's format, we typically get very degraded answers.
+
+::: lecture
+The markers `<|im_start|>` and `<|im_end|>` are special tokens: each is a single token of the vocabulary, which no ordinary text can produce. The **system** message sets the behaviour of the assistant, the **user** and **assistant** messages alternate, and generation stops when the model produces `<|im_end|>`. The template is stored with the tokenizer, as a small Jinja program, so that the formatting used at inference is exactly the one seen during fine-tuning.
+:::
+
+## Applying a chat template in code
+<!-- type: content -->
+
+```{python}
+#| eval: true
+#| echo: true
+tokenizer = AutoTokenizer.from_pretrained("HuggingFaceTB/SmolLM2-135M-Instruct")
+
+messages = [
+    {"role": "system", "content": "You are a helpful assistant."},
+    {"role": "user",   "content": "What is the capital of France?"},
+]
+
+prompt = tokenizer.apply_chat_template(
+    messages,
+    tokenize=False,         # return a string, not token ids
+    add_generation_prompt=True   # add the opening <|im_start|>assistant token
+)
+print(prompt)
+```
+
+The model then **continues** from the assistant marker.
+
+## Interview: the assistant never stops {.interview}
+<!-- type: interview -->
+
+You fine-tune a base model on conversations formatted with the ChatML template. At inference, the model answers correctly, but then goes on: it writes a new user turn, answers it, and only stops at `max_new_tokens`.
+
+What are the likely causes? How do you fix this?
+
+::: answer
+**What should stop the generation.** Generation stops when the model samples a token that the decoding loop treats as a stop token; for a chat model, this is the end-of-turn token, `<|im_end|>` in ChatML. Two conditions must hold: the model must have learned to produce this token, with high probability, at the end of its answers, and the inference code must stop on it. One of the two fails here. The fact that the model writes a plausible user turn shows that it has learned the template but not where its own turn ends.
+
+**Causes on the training side.**
+
+- **The end-of-turn token is masked.** Loss masking (Section 2) must train on the assistant tokens *including* the closing `<|im_end|>`. A masking function that only keeps the text between the markers never teaches the model to close its turn.
+- **The padding token is the end token.** The common line `tokenizer.pad_token = tokenizer.eos_token`, combined with a data collator that sets the label of every padding token to $-100$, also masks the genuine end tokens, since the collator cannot tell them apart from padding. The model does not see answers with an end. The fix is a dedicated padding token, or a mask built from the lengths of the sequences rather than from the token ids.
+- **The end token is new.** If the template uses special tokens that the base model does not have, their embeddings are added to the vocabulary with an arbitrary initialisation and must be trained. With LoRA, the embedding and output layers are frozen by default, so the model cannot learn to produce a token whose row of the output layer was never trained; with PEFT, these layers must be listed in `modules_to_save`.
+- **Truncation and packing.** Examples cut at `max_length` lose their end token, so a dataset of long answers may contain few ends; and conversations packed into one sequence without an end token between them (next question) teach the model that a conversation continues with another one.
+
+**Causes on the inference side.** The model may produce the end token while the code does not stop on it. The stop tokens come from `generation_config.eos_token_id`, which often refers to the end-of-text token of pre-training rather than to the end-of-turn token of the template. Llama 3, for instance, ends a turn with `<|eot_id|>` and a document with `<|end_of_text|>`: code that stops only on the latter never stops after an answer. Decoding with `skip_special_tokens=True` hides the problem, since the end token disappears from the printed text. Finally, the template used at inference must be exactly the one of training, with the same system message, the same newlines and the generation prompt `<|im_start|>assistant` added by `add_generation_prompt=True`: any mismatch puts the model out of distribution.
+
+**How to find the right one.** First, decode one training batch with its labels, token by token, and look at which tokens are trained: this shows whether the closing `<|im_end|>` appears. Second, give the model a prompt followed by a complete answer and read the probability it assigns to `<|im_end|>` at the end. If this probability is high, the model is fine and the stopping criterion is wrong; if it is low, the problem is in the training data or the masking. The `generate` function of the lab below passes the end-of-turn token explicitly as a stop token, for the same reason.
+:::
+
+::: {.lecture .notebook}
+## Lab: chat templates and the instruct model {#lab-chat .lab}
+
+The lab runs the methods of the lecture on `SmolLM2-135M`, a model small enough to be fine-tuned in minutes on a laptop:
+
+| Part | Content | Section |
+|---|---|---|
+| 1 | Chat templates, the instruct model | 1 |
+| 2 | Supervised fine-tuning (SFT) with loss masking | 2 |
+| 3 | Preference pairs and a reward model on hidden states | 4 |
+| 4 | Direct Preference Optimization (DPO) | 4 |
+| 5 | GRPO: group advantages, then **GRPO from scratch** on a verifiable task (two-digit additions) | 5 |
+| 6 | On-policy self-distillation on the same task: the model, given the answer, is its own teacher | 7 |
+| 7 | LoRA: from scratch, then with PEFT | 8 |
+| 8 | Arena leaderboards are Bradley-Terry fits | 9 |
+| 9 | Comparing the models | 9 |
+
+### Setup
+
+```{python}
+import gc
+import warnings
+
+import datasets
+from transformers.utils import logging as hf_logging
+
+hf_logging.set_verbosity_error()
+hf_logging.disable_progress_bar()
+datasets.disable_progress_bars()
+warnings.filterwarnings("ignore", category=FutureWarning)          # deprecation notices of the libraries
+warnings.filterwarnings("ignore", message=".*pin_memory.*")        # harmless on Apple Silicon
+plt.rcParams.update({"figure.dpi": 110, "axes.grid": True, "grid.alpha": 0.3})
+_ = torch.manual_seed(0)
+
+# Device selection: NVIDIA GPU, then Apple Silicon, then CPU.
+if torch.cuda.is_available():
+    device = "cuda"
+elif torch.backends.mps.is_available():
+    device = "mps"
+else:
+    device = "cpu"
+print(f"Device: {device}   torch {torch.__version__}")
+
+
+def free_memory():
+    gc.collect()
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    elif device == "mps":
+        torch.mps.empty_cache()
+```
+
+### The instruct model
+
+We load `SmolLM2-135M-Instruct`, a tiny model that has already been aligned. Understanding how it was produced is the goal of this lab.
+
+```{python}
+MODEL = "HuggingFaceTB/SmolLM2-135M-Instruct"
+
+instruct_tokenizer = AutoTokenizer.from_pretrained(MODEL)
+instruct_model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=torch.bfloat16).to(device).eval()
+
+print(f"Parameters: {sum(p.numel() for p in instruct_model.parameters())/1e6:.1f}M")
+```
+
+### Chat templates
+
+Instruct models expect conversations in a specific format. SmolLM2 uses **ChatML**: `<|im_start|>role\ncontent<|im_end|>`. `apply_chat_template` handles all the formatting automatically.
+
+```{python}
+def make_prompt(user_message, system="You are a helpful assistant."):
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user",   "content": user_message},
+    ]
+    return instruct_tokenizer.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True
+    )
+
+prompt = make_prompt("What is the capital of France?")
+print(repr(prompt))
+print()
+print("--- Rendered ---")
+print(prompt)
+```
+
+```{python}
+def generate(prompt_text, mdl=None, tok=None, max_new_tokens=80):
+    if mdl is None: mdl = instruct_model
+    if tok is None: tok = instruct_tokenizer
+    inputs = tok(prompt_text, return_tensors="pt").to(device)
+    # Stop at end-of-turn (<|im_end|>) or start-of-turn (<|im_start|>),
+    # whichever comes first: eos_token_id alone is </s> for this tokenizer
+    stop_ids = list({tok.eos_token_id,
+                     tok.convert_tokens_to_ids("<|im_end|>"),
+                     tok.convert_tokens_to_ids("<|im_start|>")})
+    with torch.no_grad():
+        out = mdl.generate(
+            **inputs, max_new_tokens=max_new_tokens,
+            do_sample=False, pad_token_id=tok.eos_token_id,
+            eos_token_id=stop_ids,
+        )
+    new = out[0][inputs["input_ids"].shape[1]:]
+    return tok.decode(new, skip_special_tokens=True)
+
+for q in [
+    "What is the capital of France?",
+    "What is 7 × 8?",
+    "Explain gradient descent in two sentences.",
+]:
+    print(f"Q: {q}")
+    print(f"A: {generate(make_prompt(q))}")
+    print()
+```
+:::

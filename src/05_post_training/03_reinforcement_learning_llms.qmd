@@ -1,0 +1,214 @@
+# 3. Reinforcement Learning for LLMs {#3-rl requires="5.2"}
+<!-- type: content -->
+
+With labels, we tell the model **what to write**. With a reward, we tell it **how good** its answer was.
+
+| | Labels (Section 2) | Rewards (Sections 3 to 7) |
+|---|---|---|
+| who writes the training answers | a human or a teacher model | the model being trained |
+| signal | target tokens | a score on the answer |
+| negative feedback | no | yes |
+
+::: lecture
+A reward is weaker information than a label: a single number on a whole answer, instead of the right token at every position. It has two advantages. It applies to the answers that the model actually produces, mistakes included, so the model learns from its own distribution. And it can be given on answers that nobody could write: checking the answer of a math problem or running the tests of a program is easier than writing a solution. This section presents the framework shared by all the methods of the following ones; they differ in where the reward comes from.
+:::
+
+## The language model as a policy
+<!-- type: content -->
+
+| RL concept | For a language model |
+|---|---|
+| **Policy** $\pi_\theta$ | the language model being trained |
+| **State** | the prompt and the tokens generated so far |
+| **Action** | the next token |
+| **Reward** | $r(x, y)$, for the prompt $x$ and the answer $y$, complete or partial |
+
+::: lecture
+This is an unusual reinforcement learning problem: the transitions are deterministic (the next state is the current state with the chosen token appended), the episodes are short, and the action space is the whole vocabulary, tens of thousands of actions. The difficulty is credit assignment: when the reward comes at the end of the answer (next slide), a single number must be distributed over all the tokens that produced it. Section 7 shows how a teacher can give a reward at every token instead.
+:::
+
+## Outcome and process rewards
+<!-- type: content -->
+
+An answer $y = (y_1, \ldots, y_T)$ is cut into steps, such as the lines of a reasoning, and ends with a final answer.
+
+| | Outcome reward (ORM) | Process reward (PRM) |
+|---|---|---|
+| Scores | the whole answer: $r(x, y)$ | each step ending at token $t$: $r(x, y_{\leq t})$ |
+| Labels | is the final answer correct? | is this step correct? (humans, or rollouts) |
+| A wrong step in a correct answer | is rewarded | is penalised |
+
+. . .
+
+- [Lightman et al. (2023)](https://www.alphaxiv.org/abs/2305.20050): 800,000 human labels of steps on MATH. Choosing the best of 1,860 answers solves 78.2% of the problems with a PRM, 72.4% with an ORM, 69.6% with majority voting.
+- DeepSeek R1 gave up on PRMs: steps are hard to delimit and to label, and a learned PRM gets hacked.
+
+::: lecture
+The two terms come from [Uesato et al. (2022)](https://www.alphaxiv.org/abs/2211.14275). An ORM is a classifier trained to predict whether a solution is correct, with labels obtained by checking the final answer; a program that checks the answer, as in Section 5, is an outcome reward that needs no model at all. An outcome reward has two weaknesses: a solution that reaches the correct answer with wrong reasoning is counted as correct, and a wrong solution gives no indication of where the mistake is. A PRM predicts the correctness of each step. Lightman et al. train it as a language model that outputs a label token after each step, and score a whole solution by the product of the step probabilities, that is the probability that every step is correct. Their annotators labelled the steps of solutions written by GPT-4 as positive, negative or neutral, up to the first mistake; the dataset, PRM800K, has 800,000 labels on 75,000 solutions to 12,000 problems, and the evaluation uses 500 problems of the MATH test set.
+
+Human labels are expensive. Math-Shepherd ([Wang et al., 2024](https://www.alphaxiv.org/abs/2312.08935)) replaces them by rollouts: from each step, the model completes the solution $N$ times, and the step is labelled by the fraction of completions that reach the correct answer, or by whether at least one does. This is a Monte Carlo estimate of the value of the step, as in Monte Carlo tree search, and the reasoning behind it is the same as for the value model of PPO later in this section.
+
+A PRM is used in three ways: to rerank sampled solutions (best-of-N), to guide a search step by step, and as a dense reward in RL, where each step gets its own reward instead of sharing the reward of the whole answer. Math-Shepherd trains Mistral-7B with PPO and a reward at the end of each step, from 28.6% to 33.0% on MATH. The DeepSeek R1 report (Section 5) lists the PRM among its unsuccessful attempts, for three reasons: a step is hard to define in free-form reasoning, judging whether an intermediate step is correct is hard to automate and too expensive to do by hand, and a learned PRM can be hacked by the policy, while retraining it costs more resources. Most reasoning models since then use outcome rewards from verifiers. Dense rewards come back in other forms: the process reward of Clay et al. (slide "Does RL create new abilities?") and the teacher of on-policy distillation (Section 7), which gives a reward at every token.
+:::
+
+## The objective
+<!-- type: content -->
+
+Maximise the reward while staying close to a frozen **reference model** $\pi_\text{ref}$, usually the SFT model:
+
+$$J(\theta) = \mathbb{E}_{x,\ y \sim \pi_\theta(\cdot \mid x)}\big[r(x, y)\big] - \beta\, \mathrm{KL}\big[\pi_\theta(\cdot \mid x) \,\|\, \pi_\text{ref}(\cdot \mid x)\big]$$
+
+. . .
+
+- Without the KL term, the policy finds answers that score high but are nonsense: **reward hacking**.
+- $\beta$ sets the trade-off: large $\beta$ stays close to the reference, small $\beta$ focuses on the reward.
+
+::: lecture
+The reference model is never updated. Rewards are imperfect: a learned reward model is only reliable on answers that resemble those it was trained on, and even a program that checks answers has blind spots. The KL term keeps the policy in the region where the reward can be trusted, and preserves the fluency and the diversity of the reference, which the reward does not measure. All the methods of the next sections optimise this objective, or a close variant; they differ in the reward $r$ and in the way the gradient is estimated.
+:::
+
+## The KL penalty in practice
+<!-- type: content -->
+
+The full KL sums over all possible answers: it is estimated on the sampled answer $y = (y_1, \ldots, y_T)$:
+
+$$
+\log \frac{\pi_\theta(y \mid x)}{\pi_\text{ref}(y \mid x)}
+= \sum_{t=1}^{T}
+\log \frac{\pi_\theta(y_t \mid y_{<t}, x)}{\pi_\text{ref}(y_t \mid y_{<t}, x)}
+$$
+
+. . .
+
+A sum of **per-token differences of log-probabilities**, computed with one forward pass of each model.
+
+::: lecture
+Since $y$ is sampled from $\pi_\theta$, the expectation of this log-ratio is exactly the KL divergence: it is an unbiased estimator. On a single sample it can be negative, which makes it noisy. GRPO and the lab below use another unbiased estimator, which is always non-negative ([Schulman, 2020](http://joschu.net/blog/kl-approx.html)): with $u = \pi_\text{ref}(y_t \mid y_{<t}, x) / \pi_\theta(y_t \mid y_{<t}, x)$, the per-token term $u - \log u - 1$. In InstructGPT, the KL penalty is computed token by token and added to the reward, so that the RL algorithm sees it as part of the environment; GRPO keeps it as a separate term of the loss.
+:::
+
+## The policy gradient
+<!-- type: content -->
+
+Sampling is not differentiable, but the gradient of the expected reward is an expectation (REINFORCE, [Williams, 1992](https://people.cs.umass.edu/~barto/courses/cs687/williams92simple.pdf)). With $\nabla_\theta \pi_\theta = \pi_\theta\, \nabla_\theta \log \pi_\theta$:
+
+$$\begin{aligned}
+\nabla_\theta\, \mathbb{E}_{y \sim \pi_\theta}[r(x, y)] &= \sum_y r(x, y)\, \nabla_\theta \pi_\theta(y \mid x) \\
+&= \mathbb{E}_{y \sim \pi_\theta}\big[r(x, y)\, \nabla_\theta \log \pi_\theta(y \mid x)\big]
+\end{aligned}$$
+
+. . .
+
+- For a language model, $\log \pi_\theta(y \mid x) = \sum_t \log \pi_\theta(y_t \mid x, y_{<t})$: the gradient of the SFT loss on $y$.
+- So the policy gradient is a **weighted SFT** on the model's own samples, with weight $r(x, y)$.
+
+::: lecture
+The identity $\nabla_\theta \pi_\theta = \pi_\theta\, \nabla_\theta \log \pi_\theta$ is called the log-derivative trick: it turns a sum weighted by the gradient of a probability into an expectation under that probability, which we can estimate by sampling. Each sampled answer contributes the gradient of its log-likelihood, exactly as in SFT, scaled by its reward: answers with a high reward become more likely. The reward itself is never differentiated, so it can be any function of the answer, a reward model, a unit test or a human rating.
+:::
+
+## Reducing the variance: the baseline
+<!-- type: content -->
+
+- The expectation is over all possible answers: we estimate it with a few samples.
+- This estimate has a **high variance**. If all rewards are positive, every sampled answer is made more likely, and only the amounts differ.
+
+. . .
+
+Subtract a **baseline** $b(x)$ that does not depend on $y$:
+
+$$\nabla_\theta\, \mathbb{E}_{y \sim \pi_\theta}[r(x, y)] = \mathbb{E}_{y \sim \pi_\theta}\Big[\big(r(x, y) - b(x)\big)\, \nabla_\theta \log \pi_\theta(y \mid x)\Big]$$
+
+- No bias: $\mathbb{E}_{y \sim \pi_\theta}\big[b(x)\, \nabla_\theta \log \pi_\theta(y \mid x)\big] = b(x)\, \nabla_\theta \sum_y \pi_\theta(y \mid x) = 0$.
+- The weight $A = r - b$ is the **advantage**: answers better than the baseline become more likely, worse ones less likely.
+
+::: lecture
+With a few samples per prompt, the direction of the estimated gradient depends a lot on which answers happened to be drawn. A good baseline is close to the expected reward of the prompt: the advantage is then positive for the answers that are better than usual and negative for the others, so the update pushes in the right direction even with few samples.
+:::
+
+## Where does the baseline come from?
+<!-- type: content -->
+
+| Method | Baseline $b$ | Extra cost |
+|---|---|---|
+| REINFORCE | none, or a running average | none |
+| PPO | a learned **value model** $V(x, y_{<t})$ | a second network, as large as the policy |
+| GRPO (Section 5) | mean reward of a **group** of answers to the same prompt | several samples per prompt |
+| RLOO | mean reward of the *other* answers of the group | several samples per prompt |
+
+PPO uses one baseline per token: $V(x, y_{<t})$ sees the prompt and the prefix, but not the token $y_t$ it weighs, so the gradient stays unbiased.
+
+::: lecture
+The baseline $b(x)$ of the previous slide is one number per answer. Since $\log \pi_\theta(y \mid x)$ is a sum over tokens, each token can get its own baseline, as long as it does not depend on that token or on the following ones: the baseline of $y_t$ may use the prompt and the prefix $y_{<t}$, which is what the value model does. PPO ([Schulman et al., 2017](https://www.alphaxiv.org/abs/1707.06347)) was the algorithm of RLHF. Its value model predicts, from each prefix, the reward expected at the end of the answer, so the advantage of a token is how much the outcome exceeded this prediction; the estimate is refined by generalized advantage estimation ([Schulman et al., 2016](https://www.alphaxiv.org/abs/1506.02438)). The value model has to be trained alongside the policy and takes as much memory. GRPO ([Shao et al., 2024](https://www.alphaxiv.org/abs/2402.03300)) and RLOO ([Ahmadian et al., 2024](https://www.alphaxiv.org/abs/2402.14740)) replace it by a Monte Carlo estimate: sample several answers to the same prompt and compare each one to the others.
+:::
+
+## Reusing samples: importance sampling
+<!-- type: content -->
+
+Generation is the expensive part: PPO reuses each batch for several gradient steps. After the first step, the samples no longer come from $\pi_\theta$ but from $\pi_{\text{old}}$, the policy that **sampled the batch** (not the frozen reference $\pi_\text{ref}$).
+
+. . .
+
+**Importance sampling** reweights samples of one distribution to estimate an expectation under another:
+$$\mathbb{E}_{y \sim \pi_\theta}[f(y)] = \mathbb{E}_{y \sim \pi_{\text{old}}}\Big[\frac{\pi_\theta(y)}{\pi_{\text{old}}(y)}\, f(y)\Big]$$
+
+. . .
+
+Per token, with the state $s_t = (x, y_{<t})$ and the ratio $\rho_t = \pi_\theta(y_t \mid s_t) / \pi_{\text{old}}(y_t \mid s_t)$:
+$$\mathcal{L}(\theta) = \mathbb{E}_t\big[\rho_t A_t\big]$$
+
+- At $\theta = \theta_{\text{old}}$, $\rho_t = 1$ and $\nabla_\theta \rho_t = \nabla_\theta \log \pi_\theta(y_t \mid s_t)$: the gradient is the policy gradient.
+
+::: lecture
+The ratio $\rho_t$ corrects for the fact that the policy has changed since sampling. The exact correction for a whole answer would be the product of the ratios of all its tokens, whose variance explodes with the length of the answer; PPO uses the ratio of each token on its own, treating each token as an action taken in the state $s_t$. This is an approximation, which is good as long as $\pi_\theta$ stays close to $\pi_{\text{old}}$. The next slide enforces this.
+:::
+
+## The PPO update: clipping
+<!-- type: content -->
+
+After several steps on the same batch, $\rho_t$ can move far from 1: the reweighted estimate becomes unreliable. PPO maximizes a **clipped** objective:
+$$\mathcal{L}^{\text{PPO}} = \mathbb{E}_t\Bigl[\min\bigl(\rho_t A_t,\ \mathrm{clip}(\rho_t, 1 - \epsilon, 1 + \epsilon)\, A_t\bigr)\Bigr]$$
+
+. . .
+
+- $A_t > 0$: the probability of the token increases, with no gain beyond $\rho_t = 1 + \epsilon$.
+- $A_t < 0$: it decreases, with no gain below $\rho_t = 1 - \epsilon$.
+- The clipping ($\epsilon \approx 0.2$) prevents one batch from moving the policy too far.
+
+::: lecture
+Once the ratio is outside the interval $[1 - \epsilon, 1 + \epsilon]$ in the direction favoured by the advantage, the clipped term is constant and its gradient is zero: the token stops contributing to the update. The minimum keeps the unclipped term when it is smaller, so a change in the wrong direction is always penalised. When each batch is used for a single step, $\pi_{\text{old}} = \pi_\theta$, the ratio equals 1, the clipping never acts, and PPO reduces to the policy gradient with a baseline.
+:::
+
+## Online and offline, on-policy and off-policy
+<!-- type: content -->
+
+Two questions about the training data:
+
+- **Online or offline**: is new data generated during training, or is the dataset fixed?
+- **On-policy or off-policy**: do the answers come from the current model, or from another one?
+
+| Method | Data |
+|---|---|
+| SFT, distillation from a teacher's answers | offline, off-policy |
+| DPO on a fixed preference dataset | offline, off-policy |
+| rejection sampling fine-tuning, online DPO | online, on-policy, in rounds |
+| PPO, GRPO, on-policy distillation | online, on-policy |
+
+::: lecture
+On-policy data is what the model actually produces, so its mistakes are seen and corrected as they appear, and the gradient acts on sequences that the model gives a reasonable probability to. The price is generation during training, which is slow, and a pipeline that alternates between sampling and training. Off-policy data is cheap and reusable, but the model may learn from answers it would never write. Strictly speaking, PPO is slightly off-policy, since it reuses each batch for a few steps, and the ratio $\rho_t$ corrects for this.
+:::
+
+## The kinds of reward
+<!-- type: content -->
+
+| Reward computed by | Methods | Section |
+|---|---|---|
+| a model trained on human comparisons | RLHF with PPO; DPO, KTO | 4 |
+| an AI judge following principles | RLAIF, Constitutional AI | 4 |
+| a program: answer check, unit tests | RLVR with GRPO | 5 |
+| a judge with a list of criteria | Rubrics as Rewards | 6 |
+| a check plus a proper score of the confidence | RLCR, RLCD | 6 |
+| the model itself: majority vote, certainty | TTRL, INTUITOR | 6 |
+| a teacher, at every token | on-policy (self-)distillation | 7 |
+
+::: lecture
+The table goes from rewards that are cheap to query but expensive to build (a reward model needs thousands of human comparisons) to rewards that need no human at all. It also goes from sparse rewards, one number per answer, to dense ones, one number per token. The algorithms change less than the rewards: PPO, GRPO and their variants can be used with any row of the table, and most of the progress since 2024 has come from finding new sources of reward.
+:::

@@ -165,3 +165,7 @@
   color: #cb4b16;
   border-left-color: #cb4b16;
 }
+
+/* Section number and dependencies under a section heading (formats.lua, src/sections.py) */
+.reveal .slides .requires p { font-size: 0.55em; color: #93a1a1; margin-top: 0.6em; }
+.reveal .slides .requires a { color: #93a1a1; text-decoration: underline; text-decoration-color: #586e75; }

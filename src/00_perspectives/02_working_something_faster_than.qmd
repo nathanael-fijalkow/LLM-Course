@@ -1,0 +1,48 @@
+# 2. Working with Something Faster than You {#2-working}
+<!-- type: content -->
+
+> How do we use a tool that is quick, wide, and sometimes wrong?
+
+## Fast, fluent, sometimes wrong
+<!-- type: content -->
+
+Typical failures of generated code, proofs and analyses:
+
+- **plausible but wrong**: the code runs, the plot looks reasonable, the proof has a gap in one line;
+- **subtly wrong**: a leak between the training and the test set, a missing normalization, an off-by-one;
+- **agreeable**: the model follows a wrong premise in the question;
+- **overconfident**: there is no signal telling us which part is uncertain.
+
+::: lecture
+The dangerous errors are not the ones that crash. A program that fails with a stack trace is repaired in a minute; a program that runs and returns a slightly wrong number goes into the paper. Models make this second kind of error often enough to matter and rarely enough to lower our guard, which is the worst combination for a reviewer.
+
+Agreeableness deserves a special mention. If a question contains a mistaken assumption, the model tends to build on it rather than to contest it. Asking "why does my method beat the baseline?" will produce reasons, whether or not it does.
+:::
+
+## Delegate what you can verify
+<!-- type: content -->
+
+| Delegate freely | Delegate with care |
+|---|---|
+| code with tests, or a reference to compare with | code whose correctness is only in your head |
+| a proof that a proof assistant accepts | a proof sketch you do not understand |
+| an experiment with a baseline and an ablation | a single run that confirms what you hoped |
+
+::: lecture
+Verification is the real cost of delegation. The task that suits a model is one where the answer is hard to produce but cheap to check: a solution to a puzzle, a program with a test suite, a formal proof accepted by a checker. The reverse case is a task whose result we can only judge by reading it with the same expertise that writing it would have needed. There, the saving is small and the risk is large.
+
+A good habit is to write the check before the request: the test, the baseline, the quantity whose order of magnitude we expect. It forces us to state what a correct answer looks like, and it is the part of the work that the model cannot do for us.
+:::
+
+## The loop of the architect
+<!-- type: content -->
+
+![](figs/architect_loop.svg){fig-align="center"}
+
+The model sits in **one step out of four**. The three others need the same understanding as before.
+
+::: lecture
+The loop does not run once. What we understand after verifying changes the next question: we notice that the model solved an easier problem than the one we meant, or that the baseline was too weak, and we state the problem again, more precisely. Each pass makes the specification better, and a better specification is also the best input for the model.
+
+The steps in orange are where the education matters. To formulate, we need abstraction: to see which part of a problem is the essential one. To verify, we need the theory that tells us what to expect. To understand, we need both.
+:::

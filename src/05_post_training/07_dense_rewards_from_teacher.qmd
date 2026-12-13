@@ -1,0 +1,209 @@
+# 7. Dense Rewards from a Teacher {#7-dense-rewards requires="5.5"}
+<!-- type: content -->
+
+| | sparse signal (one per answer) | dense signal (one per token) |
+|---|---|---|
+| **off-policy** (answers of others) | | SFT, distillation |
+| **on-policy** (answers of the model) | RL | **on-policy distillation** |
+
+. . .
+
+On-policy distillation keeps the best of both: the model learns on its own answers, and gets feedback **at every token**.
+
+::: lecture
+RL gives a few bits of information per episode, a single reward for an answer of thousands of tokens, but on the right distribution: the answers of the model itself. SFT and distillation give a target at every token, but on answers written by someone else (Section 2). The missing cell of the table is a teacher that grades every token of the student's own answer. The framing comes from a blog post of Thinking Machines ([Lu et al., 2025](https://thinkingmachines.ai/blog/on-policy-distillation/)); the method itself is older.
+:::
+
+## On-policy distillation
+<!-- type: content -->
+
+The student samples an answer $y \sim \pi_\theta(\cdot \mid x)$; the teacher scores **each of its tokens**:
+
+$$r_t = \log \pi_T(y_t \mid x, y_{<t}) - \log \pi_\theta(y_t \mid x, y_{<t})$$
+
+Minimising $-\sum_t r_t$ on the student's samples is minimising the **reverse KL**, $\mathrm{KL}(\pi_\theta \,\|\, \pi_T)$.
+
+. . .
+
+- GKD ([Agarwal et al., 2024](https://www.alphaxiv.org/abs/2306.13649)), MiniLLM ([Gu et al., 2024](https://www.alphaxiv.org/abs/2306.08543)); [Qwen3](https://www.alphaxiv.org/abs/2505.09388) (2025) trains its small models this way.
+- Qwen3-8B: 74.4 on AIME 2024 with on-policy distillation, against 67.6 with RL, for **a tenth of the GPU hours**.
+
+::: lecture
+The per-token reward is the log-ratio between the teacher and the student on the token that the student chose: positive when the teacher finds the token more likely than the student does, negative otherwise. Its expectation over the student's samples is minus the reverse KL, so this is RL with a reward at every token and no discount, which an existing RL pipeline implements with a few lines. The direction of the KL is mode-seeking (Section 3): the student is not asked to cover everything the teacher could say, only to avoid what the teacher would not say, which suits a small student that cannot represent all the teacher's distribution. The teacher must share the student's tokenizer, and running it on every sample costs a forward pass, much less than the generation itself. The Qwen3 numbers come from its technical report: distilling from the larger Qwen3 models took about 1,800 GPU hours, against about 17,900 for RL from the same starting point.
+:::
+
+## Self-distillation: the model is its own teacher
+<!-- type: content -->
+
+In the absence of a stronger model, the teacher is **the model itself, with information that the student does not see**.
+
+| Method | The teacher also sees | Replaces |
+|---|---|---|
+| OPSD ([Zhao et al., 2026](https://www.alphaxiv.org/abs/2601.18734)) | a reference solution | RLVR |
+| SDFT ([Shenfeld et al., 2026](https://www.alphaxiv.org/abs/2601.19897)) | a demonstration | SFT |
+| SDPO ([Hübotter et al., 2026](https://www.alphaxiv.org/abs/2601.20802)) | feedback: an error message, a judge's critique | RLVR |
+
+. . .
+
+A model often **reads** a solution better than it **finds** one: in-context learning turns the extra information into a per-token signal.
+
+::: lecture
+The idea goes back to *context distillation* ([Askell et al., 2021](https://www.alphaxiv.org/abs/2112.00861); [Snell et al., 2022](https://www.alphaxiv.org/abs/2209.15189)): a model given a long instruction behaves better, and fine-tuning it to reproduce this behaviour without the instruction moves the instruction into the weights. STaR's rationalisation (Section 2) is an early form with a hint. The 2026 methods make it on-policy: the student answers without the extra information, and the same model, given the information, grades the student's tokens. A model given the correct answer of a problem judges each step of an attempt much better than a reward that only says, at the end, that the attempt failed. [A survey of on-policy distillation](https://www.alphaxiv.org/abs/2604.00626) (2026) counts self-distillation as its largest and fastest-growing family.
+:::
+
+## OPSD: on-policy self-distillation
+<!-- type: content -->
+
+For each problem $x$ with a reference solution $y^\star$:
+
+1. the student samples **one** answer $\hat y \sim \pi_\theta(\cdot \mid x)$;
+2. the teacher, the frozen initial model, reads $(x, y^\star, \hat y)$ in one forward pass;
+3. at every token of $\hat y$, minimise a divergence between the two next-token distributions
+$$\frac{1}{|\hat y|} \sum_n D\Big(\pi_{\text{ref}}(\cdot \mid x, y^\star, \hat y_{<n}) \,\big\|\, \pi_\theta(\cdot \mid x, \hat y_{<n})\Big)$$
+
+. . .
+
+Qwen3-1.7B on AIME and HMMT: 37.1 → **43.4** with OPSD, 37.7 with GRPO, with 1 answer of 1,000 tokens per problem instead of 8 of 16,000.
+
+::: lecture
+The paper is [Zhao et al. (2026)](https://www.alphaxiv.org/abs/2601.18734). The divergence is computed over the whole vocabulary at each position; in their ablation, the forward KL from the teacher to the student worked best, and the reverse KL and the Jensen-Shannon divergence less well. Two details matter. The teacher is frozen at the initial model, so that it cannot drift with the student. And the per-token terms are clipped: otherwise tokens of style, on which the student and the teacher disagree for reasons unrelated to the solution, dominate the loss and training can collapse. The gains over GRPO shrink with the size of the model (64.8 against 64.0 at 8B), and the method needs a model that understands the reference solution: on problems beyond its reach, the teacher has nothing to teach. The lab reproduces the method on additions, and meets the problem of style.
+:::
+
+## SDFT and SDPO
+<!-- type: content -->
+
+**SDFT** ([Shenfeld et al., 2026](https://www.alphaxiv.org/abs/2601.19897)): learn from demonstrations **on-policy**. The teacher is the model with a demonstration in its context.
+
+- Learns new skills and new facts like SFT, with **much less forgetting** of the old ones.
+- A step towards continual learning; works better with larger models.
+
+. . .
+
+**SDPO** ([Hübotter et al., 2026](https://www.alphaxiv.org/abs/2601.20802)): RL with **rich feedback**. The teacher is the model that has read the error message of its own failed attempt.
+
+- When there is no feedback, a successful attempt of the group serves as the teacher's context for the failed ones.
+- Higher accuracy than GRPO, with much shorter answers.
+
+::: lecture
+SDFT starts from the observation of Section 5, *RL's razor*: on-policy training forgets less than SFT because it moves the model to a nearby distribution. SFT on a demonstration forces the model towards the exact tokens of the demonstration; SDFT asks it to produce what it would itself write if it had seen the demonstration, which is a smaller move. SDPO addresses the credit assignment of RLVR: a scalar reward says that an attempt failed, while a compiler error or a failed test says where and why. The model, reading this feedback next to its attempt, gives a lower probability to the tokens that caused the failure, and this per-token signal is distilled into the policy. Both methods rely on the in-context learning of the model, so they work better as models grow.
+:::
+
+## Interview: which direction for distillation? {.interview}
+<!-- type: interview -->
+
+You distill a 70B teacher into a 1B student of the same family. A colleague proposes SFT on 1 million answers sampled from the teacher. You propose on-policy distillation with the per-token reverse KL.
+
+Compare the two. When does each one fail?
+
+::: answer
+**What each one minimises.** SFT on the teacher's samples minimises, in expectation, the forward KL $\mathrm{KL}(\pi_T \,\|\, \pi_\theta)$, estimated on the teacher's answers with a single sampled token per position. On-policy distillation minimises the reverse KL $\mathrm{KL}(\pi_\theta \,\|\, \pi_T)$, estimated on the student's answers, with a signal at every token of these answers. Logit distillation on the teacher's answers sits in between: the same forward KL, with the full distribution at each position.
+
+**Mode covering against mode seeking.** The forward KL is infinite if the student gives zero probability to something the teacher says, so it pushes the student to spread over all of the teacher's behaviours. A 1B model cannot represent everything a 70B model does, and covering everything leads to a blurred student that puts probability between the modes of the teacher, for instance mixing two solution strategies. The reverse KL only penalises the student for saying what the teacher would not say: the student can commit to the behaviours it is able to imitate. The flip side is a loss of diversity, since the student may collapse on a few modes, which matters for tasks with many valid answers or when the teacher's distribution has a high entropy.
+
+**Exposure bias.** With SFT, the student always continues prefixes written by the teacher. At inference it continues its own prefixes, and after its first mistake it is in a state never seen in training. With on-policy distillation, the teacher grades exactly the states the student reaches, including after its mistakes, so the student learns to recover. The gap grows with the length of the answers, which is why on-policy distillation helps most for long reasoning traces.
+
+**Cost.** SFT data is generated once by the teacher, then reused for any number of students and epochs, and training is a plain cross-entropy. On-policy distillation generates with the student at every step and runs the teacher on each sample, so it needs a serving setup for the teacher during training; per step it is much cheaper than RL, since one sample per prompt is enough and every token carries a signal. A common pipeline uses both: SFT on teacher answers first, to bring the student close to the teacher, then on-policy distillation, which works best when the student's samples are already reasonable.
+
+**When each fails.** SFT fails when the student cannot imitate the teacher's style of reasoning, for instance traces that rely on knowledge the student lacks, and its errors compound on long answers. On-policy distillation fails when the student's samples are so bad that the teacher's distribution on them is uninformative, when the tokenizers differ (the per-token log-ratios are then undefined without an alignment of tokens), and when the teacher is wrong: the student copies its mistakes with high confidence. A student trained only to match a teacher can also never exceed it, which is why distillation is usually followed by RL on a verifiable reward.
+:::
+
+::: {.lecture .notebook}
+## Lab: on-policy self-distillation {#lab-opsd .lab}
+
+We go back to the additions of the GRPO lab, with the same initial model, and replace the reward by a teacher: **the same model, given the answer**. One step:
+
+1. sample 32 problems, and **one** answer per problem from the student (the same 32 answers per step as GRPO, which used 4 problems and 8 answers each);
+2. run the teacher, the frozen initial model, on the same answer, with the correct sum in its context;
+3. minimise, at every token of the answer, the KL divergence from the teacher's next-token distribution to the student's, over the whole vocabulary.
+
+No reward is computed: the teacher's distributions are the only signal.
+
+### Writing the teacher's context
+
+The teacher must use the extra information without changing its style. We compare two contexts: the template of the OPSD paper (*"Here is a reference solution: ..."*), and a conversation in which the same question was already answered correctly, in an earlier turn.
+
+```{python}
+def paper_context(question, answer):
+    return chat(f"{question}\nHere is a reference solution: {answer}.\nAfter understanding the reference solution, answer the question.")
+
+
+def earlier_turn_context(question, answer):
+    a, b = re.findall(r"\d+", question)[:2]
+    return rl_tok.apply_chat_template([{"role": "user", "content": f"What is {a} + {b}?"},
+                                       {"role": "assistant", "content": f"{a} + {b} = {answer}"},
+                                       {"role": "user", "content": question}], tokenize=False, add_generation_prompt=True)
+
+
+student = AutoModelForCausalLM.from_pretrained(POLICY_NAME, dtype=torch.float32).to(device)
+teacher = copy.deepcopy(student).eval()                                     # frozen initial model
+for name, context in [("paper template", paper_context), ("earlier turn", earlier_turn_context)]:
+    accuracy, examples = addition_eval(teacher, prompt_fn=context)
+    print(f"teacher with the {name:14}: greedy accuracy {accuracy:.0%}, e.g. {[a for _, a in examples]}")
+```
+
+With the template of the paper, the small model does not use the answer it is given, and starts to write long explanations instead: distilling from this teacher would teach the student a new style, not the sum. In our trials, it lowered the accuracy of the student. The earlier turn is a demonstration in the model's own words, as in SDFT, and the teacher becomes almost always right while writing like the student. We distill from this teacher.
+
+### Distillation on the student's own answers
+
+```{python}
+def completion_log_softmax(model, prompt_ids, prompt_mask, completion):
+    full = torch.cat([prompt_ids, completion], 1)
+    attention = torch.cat([prompt_mask, torch.ones_like(completion)], 1)
+    logits = model(full, attention_mask=attention, logits_to_keep=completion.shape[1] + 1).logits[:, :-1].float()
+    return torch.log_softmax(logits, -1)                                    # (batch, tokens, vocabulary)
+
+
+PROBLEMS, STEPS = 32, 40
+optimizer = torch.optim.AdamW(student.parameters(), lr=1e-5)
+student.gradient_checkpointing_enable()
+rng = random.Random(0)
+log, generated = [], 0
+t0 = time.time()
+for step in range(STEPS):
+    problems = [addition_problem(rng) for _ in range(PROBLEMS)]
+    s = rl_tok([chat(q) for q, _ in problems], return_tensors="pt", padding=True).to(device)
+    t = rl_tok([earlier_turn_context(q, a) for q, a in problems], return_tensors="pt", padding=True).to(device)
+    student.eval()
+    with torch.no_grad():                                                   # 1. one answer per problem
+        out = student.generate(**s, max_new_tokens=16, do_sample=True, temperature=1.0, top_k=0, top_p=1.0,
+                               pad_token_id=rl_tok.pad_token_id, eos_token_id=END)
+    completion = out[:, s.input_ids.shape[1]:]
+    ended = (completion == END) | (completion == rl_tok.pad_token_id)
+    mask = ((torch.cumsum(ended.int(), 1) - ended.int()) == 0).float()
+    generated += mask.sum().item()
+
+    student.train()
+    logp_student = completion_log_softmax(student, s.input_ids, s.attention_mask, completion)
+    with torch.no_grad():                                                   # 2. the teacher reads the same answer
+        logp_teacher = completion_log_softmax(teacher, t.input_ids, t.attention_mask, completion)
+    kl = (logp_teacher.exp() * (logp_teacher - logp_student)).sum(-1)      # 3. KL(teacher || student) at each token
+    loss = ((kl * mask).sum(1) / mask.sum(1).clamp(min=1)).mean()
+    optimizer.zero_grad()
+    loss.backward()
+    torch.nn.utils.clip_grad_norm_(student.parameters(), 1.0)
+    optimizer.step()
+    texts = rl_tok.batch_decode(completion, skip_special_tokens=True)
+    log.append({"step": step, "KL to the teacher": loss.item(),
+                "sampled accuracy": np.mean([addition_reward(x, a) >= 1 for x, (_, a) in zip(texts, problems)])})
+print(f"{STEPS} steps in {time.time() - t0:.0f}s, {generated:.0f} generated tokens")
+log = pd.DataFrame(log).set_index("step")
+fig, axes = plt.subplots(1, 2, figsize=(10, 3))
+log["KL to the teacher"].rolling(5, min_periods=1).mean().plot(ax=axes[0], title="KL to the teacher (5-step average)")
+log["sampled accuracy"].rolling(5, min_periods=1).mean().plot(ax=axes[1], title="accuracy of the samples (5-step average)", color="C1")
+plt.tight_layout(); plt.show()
+
+opsd_acc, opsd_examples = addition_eval(student)
+print(f"greedy accuracy on the 200 held-out additions: {before_acc:.0%} before, {after_acc:.0%} after GRPO, {opsd_acc:.0%} after OPSD")
+for q, a in opsd_examples:
+    print(f"   {q[:20]} -> {a!r}")
+```
+
+With the same 32 samples per step as GRPO, self-distillation raises the accuracy on the held-out additions further, to 86% against 79% in this run, and the answers keep the style of the initial model, `16 + 44 = 60`: the teacher writes like the student, so nothing pushes towards a bare number. No reward is computed and each problem gets a single answer, but every token of this answer receives a target distribution from a teacher that is right 98% of the time. On a wrong answer, the teacher puts its mass on the correct digit at the position where the student went wrong, while GRPO only learns that the whole answer scored less than the others of its group.
+
+The comparison favours self-distillation on this task, since the model reads the answer almost perfectly when it is given in the right form. On problems where the model cannot make use of the reference solution, the teacher knows no more than the student. And the student learns whatever the teacher does differently: with the template of the paper, it would learn to write explanations rather than to add.
+
+```{python}
+del student, teacher, optimizer
+free_memory()
+```
+:::

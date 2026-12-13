@@ -1,0 +1,369 @@
+# 6. The Decoder Transformer and Generation {#6-decoder-transformer requires="1.5"}
+<!-- type: content -->
+
+A language model predicts the **next token at every position** at once, a **sliding window**: one pass over $T$ tokens gives $T$ predictions.
+
+::: lecture
+Training on all the positions of a text in parallel is what makes Transformers efficient: one forward pass over a window of $T$ tokens gives $T$ next-token predictions, each with its own loss. For this to be equivalent to predicting each token from its past only, the representation of position $t$ must not depend on the tokens after $t$. Self-attention, as defined in Section 4, mixes all the positions, so we restrict it: the attention scores of the future positions are set to $-\infty$ before the softmax. The lab of Section 4 shows what happens without this mask: the model learns to copy the next character from its input, reaches a very low training loss, and generates garbage.
+:::
+
+## A sliding window, on a sentence
+<!-- type: example -->
+
+Each row is one prediction: the context (blue) and the next token (orange). One forward pass computes all the rows.
+
+![](figs/sliding_window.svg){fig-align="center"}
+
+## Why we need masking
+<!-- type: content -->
+
+Self-attention lets each token see **every other token**: the prediction at position $t$ could just **copy** token $t+1$.
+
+. . .
+
+Training would be trivial, and useless for generation, where the future is unknown.
+
+. . .
+
+Each position must only see **itself and the past**: we **mask** the future.
+
+## Masking future positions
+<!-- type: example -->
+
+In a decoder, token $i$ can only attend to tokens $j \le i$. We
+implement this by masking future positions.
+
+```{python}
+#| eval: true
+seq_len = 5
+causal_mask = torch.tril(torch.ones(seq_len, seq_len))
+print("Causal mask:")
+print(causal_mask)
+```
+
+::: lecture
+The mask sets the scores of the future positions to $-\infty$ before the softmax, so that their weights are exactly zero. The matrix is lower triangular: row $i$ has ones in the columns $j \le i$, the positions that token $i$ may attend to.
+:::
+
+## Causal decoder mask
+<!-- type: example -->
+
+```{python}
+#| eval: true
+# Self-attention with causal mask
+x = torch.randn(1, seq_len, 8)
+head = SelfAttentionHead(8, 4)
+z, attn_weights = head(x, mask=causal_mask)
+print("Attention weights with causal mask:")
+print(attn_weights[0].detach().numpy().round(3))
+```
+
+## The decoder-only Transformer
+<!-- type: content -->
+
+A decoder-only Transformer is just:
+
+1. token embeddings + positional embeddings,
+2. repeated Transformer blocks,
+3. a causal mask,
+4. a final output head for next-token prediction.
+
+::: lecture
+The output head maps the final vector of each token to $V$ logits; in GPT-2 its matrix is the embedding matrix itself (**weight tying**).
+:::
+
+## Implementation
+<!-- type: example -->
+
+```python
+class DecoderTransformer(nn.Module):
+    def __init__(self, vocab_size, d_model, n_layers, n_heads, context_window):
+        super().__init__()
+        self.token_emb = nn.Embedding(vocab_size, d_model)
+        self.pos_emb = nn.Embedding(context_window, d_model)
+        self.blocks = nn.ModuleList([TransformerBlock(d_model, n_heads) for _ in range(n_layers)])
+        self.head = nn.Linear(d_model, vocab_size, bias=False)
+
+    def forward(self, input_ids):
+        T = input_ids.shape[1]
+        x = self.token_emb(input_ids) + self.pos_emb(torch.arange(T))
+        mask = torch.tril(torch.ones(T, T))
+        for block in self.blocks:
+            x = block(x, mask=mask)
+        return self.head(x)
+```
+
+## Counting parameters
+<!-- type: example -->
+
+With $L$ blocks of width $d_{\text{model}}$: $4d_{\text{model}}^2$ parameters per block in attention ($W_q, W_k, W_v, W_{out}$), $8d_{\text{model}}^2$ in the MLP (two $d_{\text{model}} \times 4d_{\text{model}}$ matrices), so $12\,L\,d_{\text{model}}^2$ plus the embeddings.
+
+```{python}
+#| eval: true
+from transformers import GPT2Model
+g = GPT2Model.from_pretrained("gpt2")
+count = lambda m: sum(p.numel() for p in m.parameters())
+print(f"total:      {count(g) / 1e6:6.1f}M")
+print(f"embeddings: {(g.wte.weight.numel() + g.wpe.weight.numel()) / 1e6:6.1f}M   (50,257 x 768 + 1,024 x 768)")
+print(f"12 blocks:  {count(g.h) / 1e6:6.1f}M   (12 L d^2 = {12 * 12 * 768**2 / 1e6:.1f}M)")
+```
+
+::: lecture
+For GPT-2 small, the embeddings are almost a third of the parameters, because the model is small and the vocabulary large. In large models the blocks dominate: the $12\,L\,d_{\text{model}}^2$ term grows with the square of the width, while the embeddings only grow linearly.
+:::
+
+::: {.lecture .notebook}
+## Lab: MiniGPT {#lab-minigpt .lab}
+
+We now **stack** multiple Transformer blocks to build a full GPT-style decoder. Two key additions compared with the single block:
+
+1. **Stacked blocks**: $N$ Transformer blocks in series. Each block refines the representations from the previous one, allowing the model to build hierarchical, compositional features.
+
+2. **Weight tying**: the output projection and the input token embedding share weights. This was used in the original GPT and GPT-2, and often improves perplexity.
+
+```{python}
+class MiniGPT(nn.Module):
+    """
+    GPT-style decoder Transformer.
+
+    Token embedding + positional embedding → N Transformer blocks →
+    LayerNorm → linear head (tied to token embedding weights).
+    """
+    def __init__(self, vocab_size, ctx=CONTEXT, d_model=128, n_heads=4,
+                 n_layers=4, d_ff=512):
+        super().__init__()
+        self.ctx     = ctx
+        self.tok_emb = nn.Embedding(vocab_size, d_model)
+        self.pos_emb = nn.Embedding(ctx, d_model)
+        self.blocks  = nn.Sequential(
+            *[TransformerBlock(d_model, n_heads, d_ff, ctx) for _ in range(n_layers)]
+        )
+        self.ln      = nn.LayerNorm(d_model)
+        self.head    = nn.Linear(d_model, vocab_size, bias=False)
+        # Weight tying: share token embedding and output weights
+        self.tok_emb.weight = self.head.weight
+
+    def forward(self, x, y=None):
+        B, T      = x.shape
+        positions = torch.arange(T, device=x.device)
+        h         = self.tok_emb(x) + self.pos_emb(positions)   # (B, T, d_model)
+        h         = self.blocks(h)                               # (B, T, d_model)
+        logits    = self.head(self.ln(h))                        # (B, T, vocab_size)
+        loss      = None
+        if y is not None:
+            loss = F.cross_entropy(logits.view(-1, vocab_size), y.view(-1))
+        return logits, loss
+```
+
+### Parameter count comparison
+
+```{python}
+models_info = [
+    ("Bigram",             BigramModel(vocab_size)),
+    ("MLP",                MLPModel(vocab_size, ctx=MLP_CTX, d_hid=128)),
+    ("Single-head attn",   SingleHeadLM(vocab_size)),
+    ("Transformer block",  BlockLM(vocab_size)),
+    ("MiniGPT",            MiniGPT(vocab_size)),
+]
+
+print(f"{'Model':<22}  {'Parameters':>12}")
+print("-" * 36)
+for name, m in models_info:
+    print(f"{name:<22}  {count_params(m):>12,}")
+```
+
+### Training MiniGPT
+
+The biggest model: 4 blocks, 5,000 steps with a cosine learning-rate decay. About 4 to 5 minutes on Apple Silicon, 1 to 2 minutes on an NVIDIA GPU.
+
+```{python}
+gpt_model = MiniGPT(vocab_size)
+gpt_history = train_loop(gpt_model, n_steps=5000, lr=3e-3, cosine_decay=True)      # cosine decay from 3e-3 to 1e-4
+```
+
+```{python}
+plot_losses(bigram_history, mlp_history, attn_history, block_history, gpt_history,
+            labels=["Bigram", "MLP", "1-head attn", "Block", "MiniGPT"])
+```
+
+```{python}
+# Generate with top-k sampling to get more coherent text
+print("=== Top-k=10, temperature=0.8 ===")
+print(generate_chars(gpt_model, seed_text="ORGON\n", n_chars=500,
+                     temperature=0.8, top_k=10))
+```
+
+### Experiment: depth versus width
+
+The same parameter budget, about 0.4M, spent on depth (8 blocks of width 64) or width (2 blocks of width 128).
+
+```{python}
+shape_runs = {}
+for name, m in [("deep: 8 x 64", MiniGPT(vocab_size, d_model=64, n_heads=4, n_layers=8, d_ff=256)),
+                ("wide: 2 x 128", MiniGPT(vocab_size, d_model=128, n_heads=4, n_layers=2, d_ff=512))]:
+    print(f"{name:14} {count_params(m):,} parameters: ", end="")
+    shape_runs[name] = train_loop(m, n_steps=2000, verbose=False)
+plot_losses(*shape_runs.values(), labels=list(shape_runs), title="Same budget: depth versus width")
+```
+
+The deep model wins clearly, at the cost of twice the training time (its 8 layers run one after the other). Depth lets the model compose operations: an attention layer can use what a previous layer computed, as induction heads do (Part 4). Scaling studies (Kaplan et al., 2020) found that, within a wide range of shapes, the loss depends mostly on the number of parameters; 2 blocks is outside that range, too shallow to compose much.
+
+### Experiment: the context length
+
+How much does the model use its context? First, the loss of MiniGPT at each position of its 128-character window, averaged over many validation windows: the first characters have almost no context.
+
+```{python}
+@torch.no_grad()
+def loss_by_position(model, ctx=CONTEXT, n_batches=20):
+    model.eval()
+    losses = []
+    for _ in range(n_batches):
+        x, y = get_batch("val", ctx)
+        logits, _ = model(x)
+        losses.append(F.cross_entropy(logits.flatten(0, 1), y.flatten(), reduction="none").view(x.shape).mean(0))
+    return torch.stack(losses).mean(0).cpu()
+
+
+pos_loss = loss_by_position(gpt_model)
+plt.figure(figsize=(7, 2.8))
+plt.plot(range(1, CONTEXT + 1), pos_loss)
+plt.xscale("log"); plt.xlabel("position in the window (characters of context + 1)"); plt.ylabel("validation loss")
+plt.title("MiniGPT: loss as a function of the available context"); plt.tight_layout(); plt.show()
+print(f"loss at position 1: {pos_loss[0]:.2f}, at 8: {pos_loss[7]:.2f}, at 32: {pos_loss[31]:.2f}, at 128: {pos_loss[-1]:.2f}")
+```
+
+Then two models trained with windows of 32 and 256 characters. To compare them fairly, we evaluate the loss on the **last** positions of each window, where each model uses its full context.
+
+```{python}
+@torch.no_grad()
+def last_positions_loss(model, ctx, k=16, n_batches=20):
+    return loss_by_position(model, ctx, n_batches)[-k:].mean().item()
+
+
+ctx_rows = [{"context": CONTEXT, "val loss, last 16 positions": last_positions_loss(gpt_model, CONTEXT), "steps": int(5000 * STEPS_SCALE)}]
+for ctx in [32, 256]:
+    m = MiniGPT(vocab_size, ctx=ctx)
+    print(f"context {ctx:3d}: ", end="")
+    train_loop(m, n_steps=2000, ctx=ctx, verbose=False)
+    ctx_rows.append({"context": ctx, "val loss, last 16 positions": last_positions_loss(m, ctx), "steps": int(2000 * STEPS_SCALE)})
+print(pd.DataFrame(ctx_rows).set_index("context").sort_index().round(3).to_string())
+```
+
+The loss-by-position curve shows that most of the gain comes from the first ten characters, and the rest is slow: the current word and line carry most of the information. Training with a longer window does not help in a short run: after 2,000 steps the 256-character model is no better than the 32-character one (it is even worse), while each step costs about 10 times more. Its attention is spread over many more keys and it must learn 256 positional embeddings, for little extra information. Long contexts pay off when the data has long-range structure and the training is long enough. (The 128-character model was trained for 5,000 steps, so compare the 32- and 256-character models with each other.)
+:::
+
+## Autoregressive generation
+<!-- type: content -->
+
+To generate text we repeat four steps:
+
+1. Feed the current sequence to the model
+2. Read the logits at the **last** position
+3. Turn them into a probability distribution and pick the next token
+4. Append it, and repeat
+
+::: lecture
+Training predicts all positions at once, but generation is sequential: each new token depends on the previous ones. Generating $n$ tokens therefore takes $n$ forward passes. In practice the model does not recompute the keys and values of the tokens it has already seen: it stores them in a **KV cache**: because of the causal mask, appending new tokens never changes the keys and values of the old ones, so each step only processes the new token.
+:::
+
+## A basic `generate` function
+<!-- type: example -->
+
+```{python}
+#| eval: true
+@torch.no_grad()
+def generate(model, ids, max_new_tokens=20):
+    for _ in range(max_new_tokens):
+        logits = model(ids).logits[:, -1, :]  # 1-2: last position
+        probs = torch.softmax(logits, dim=-1)  # 3: distribution,
+        next_id = torch.multinomial(probs, 1)  #    then sample
+        ids = torch.cat([ids, next_id], dim=1)  # 4: append
+    return ids
+
+torch.manual_seed(0)
+prompt_ids = tok("The meaning of life is", return_tensors="pt").input_ids
+print(tok.decode(generate(lm, prompt_ids)[0]))
+```
+
+## Sampling: temperature, top-k, top-p
+<!-- type: content -->
+
+Three knobs reshape the distribution **before** sampling:
+
+- **Temperature** $T$: divide logits by $T$. $T < 1$ sharpens, $T > 1$ flattens; $T \to 0$ is greedy decoding.
+- **Top-k**: keep only the $k$ most likely tokens, then renormalize.
+- **Top-p** (nucleus): keep the smallest set of tokens whose cumulative probability exceeds $p$.
+
+. . .
+
+A recent variant, **min-p** (2024), keeps the tokens whose probability is at least a fraction of the top one.
+
+::: lecture
+Why not always take the most likely token? Greedy decoding is deterministic and tends to loop on the same phrases. Sampling from the full distribution has the opposite problem: the many unlikely tokens of the long tail together receive a real share of the probability, and a single bad draw can derail the text. Top-k and top-p cut this tail; top-p was proposed by Holtzman et al. (2020), who showed that it adapts to the shape of the distribution better than a fixed $k$.
+:::
+
+## Temperature in action
+<!-- type: example -->
+
+```{python}
+#| eval: true
+logits = lm(tok("Once upon a time, there was a", return_tensors="pt").input_ids).logits[0, -1].detach()
+for T in [0.3, 1.0, 2.0]:
+    p = torch.softmax(logits / T, dim=-1)
+    entropy = -(p * torch.log(p + 1e-12)).sum()
+    top = ", ".join(f"{tok.decode([i]).strip()} {v:.2f}" for v, i in zip(*p.topk(4)))
+    print(f"T = {T}: entropy {entropy:5.2f} nats | {top}")
+```
+
+## Quiz: temperature
+<!-- type: quiz -->
+<!-- answer: C -->
+
+**Question**: What happens to sampling when the temperature goes to 0?
+
+A) The distribution becomes uniform over the vocabulary.
+
+B) The model stops generating.
+
+C) It becomes greedy decoding: always the most likely token.
+
+D) Nothing: temperature only affects training.
+
+::: answer
+**C**. Dividing the logits by a temperature close to 0 makes the largest logit dominate the softmax: all the probability mass goes to the most likely token, which is greedy decoding. A large temperature flattens the distribution towards uniform.
+:::
+
+::: {.lecture .notebook}
+## Lab: sampling from our models {#lab-sampling .lab}
+
+### Experiment: the temperature
+
+The temperature divides the logits before the softmax: below 1 the distribution becomes peakier (more repetitive, more frequent characters), above 1 it becomes flatter (more random). We use the bigram model, whose mistakes are easy to see.
+
+```{python}
+seed = "DORANTE\n"
+for temp in [0.5, 1.0, 2.0]:
+    print(f"\n{'=' * 50}\ntemperature = {temp}\n{'=' * 50}")
+    print(generate_chars(bigram_model, seed, n_chars=200, temperature=temp))
+```
+
+At temperature 0.5 the bigram model loops on the most frequent transitions (`ou`, `en`, spaces); at 2.0, rare characters (digits, capitals, punctuation) appear everywhere. The temperature changes how we sample, not what the model knows.
+
+### Experiment: top-k sampling
+
+Compare generating with different values of `top_k`:
+
+- `top_k=None` → pure temperature sampling (all tokens eligible)
+- `top_k=5` → only the 5 most likely tokens
+- `top_k=50` → wider distribution
+
+```{python}
+seed = "TARTUFFE\n"
+for k in [None, 5, 20, 50]:
+    label = f"top_k={k}"
+    print(f"\n{'─'*50}  {label}")
+    print(generate_chars(gpt_model, seed, n_chars=200, temperature=1.0, top_k=k))
+```
+
+Pure sampling (`top_k=None`) occasionally picks rare, wrong characters and derails; `top_k=5` keeps only plausible continuations and produces cleaner text. `top_k=50` gives exactly the same text as pure sampling: with 91 characters, the 50 most likely ones carry essentially all the probability mass, and the random seed is the same. Top-k (and its adaptive cousin, top-p) truncates the tail of the distribution, where the model's estimates are least reliable.
+:::

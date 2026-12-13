@@ -1,0 +1,34 @@
+# 3. The Same Core Skills {#3-core}
+<!-- type: content -->
+
+> The tools change the interface, but not the foundations.
+
+## Mathematics
+<!-- type: content -->
+
+Understanding the notions **at a theoretical level**, so that we can see:
+
+- why scores are divided by $\sqrt{d_k}$ in attention (variance of a dot product, saturation of the softmax);
+- why a loss of $\log V$ is the baseline of a language model (cross-entropy of the uniform distribution);
+- why a detection test needs a threshold set by the false positive rate (hypothesis testing, multiple comparisons);
+- why a longer context costs quadratic time (complexity).
+
+::: lecture
+A reader who knows the mathematics sees at a glance what a reader who does not must find by trial. Take the scaling of attention. If the entries of a query $q$ and of a key $k$ are independent with mean 0 and variance 1, the dot product $q \cdot k$ has mean 0 and variance $d_k$. Without the division by $\sqrt{d_k}$, the scores grow with the dimension, the softmax is nearly one-hot, and its gradients nearly vanish. An implementation that omits the factor runs, and trains poorly; someone who knows the argument finds the cause in a minute, and someone who does not will try other learning rates for a week.
+
+This is why the mathematics matters more, not less, when the code is written for us. The code is cheap to obtain and just as easy to get subtly wrong, and the mathematics is the instrument that tells the difference.
+:::
+
+## Abstraction
+<!-- type: content -->
+
+To automate, you need to be able to abstract.
+
+- To see that two problems are the same, we need a language in which they are the same.
+- If you can state a problem precisely, you can delegate it. If you cannot, you do not understand it yet.
+
+::: lecture
+Much of the history of mathematics is a search for the right level of abstraction: the one at which a family of problems becomes a single problem. This is exactly the skill needed to write a good specification for a model, to decompose a task into verifiable parts, and to notice that a result obtained in one setting transfers to another.
+
+A model can produce many instances quickly. Choosing which instance is worth producing, and recognizing the structure shared by all of them, remains the work of the person who asks.
+:::

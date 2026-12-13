@@ -1,7 +1,9 @@
-# The decks are single files; this project only exists to move their outputs
+# Each deck is a file src/NN_name.qmd that includes its parts (src/NN_name/*.qmd); this project only exists to move their outputs
 # (slides, lecture notes, notebook; see formats.lua) to their folders.
 project:
   type: default
+  render:                    # the parts of a lecture (src/NN_name/*.qmd) are included, not rendered
+    - "[0-9][0-9]_*.qmd"
   post-render: _post_render.py
 
 # Used by formats.lua to link the slides, the lecture notes and the notebook.

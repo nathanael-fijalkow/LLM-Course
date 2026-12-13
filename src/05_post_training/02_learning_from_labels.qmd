@@ -1,0 +1,362 @@
+# 2. Learning from Labels {#2-labels requires="5.1"}
+<!-- type: content -->
+
+The method depends on the kind of label:
+
+| Label | Example | Method |
+|---|---|---|
+| answer written by a human | InstructGPT | supervised fine-tuning (SFT) |
+| answer of a stronger model | Alpaca, distilled from R1 | SFT (sequence-level distillation) |
+| answer of the model itself, kept by a checker | STaR, Llama 3 | rejection sampling fine-tuning |
+| full distribution of a teacher | Gemma 2 | logit distillation |
+| the better of two answers | UltraFeedback | DPO (Section 4) |
+| thumbs up or down on one answer | chat interfaces | KTO (Section 4) |
+
+::: lecture
+In all these methods the training data is fixed before training starts, or at least does not depend on the current state of the model: they are *offline*. The first four rows are variants of the same loss, the cross-entropy on the labelled answers; they differ in where the answers come from. The last two rows use preferences rather than target answers. Their losses come from the reinforcement learning objective, so they are presented after it, in Section 4, but they belong to the same family: no sampling during training, only a fixed dataset.
+:::
+
+## Supervised fine-tuning (SFT)
+<!-- type: content -->
+
+Train on (prompt, answer) pairs, with the loss of pre-training: *given this conversation, predict the tokens of the answer*.
+
+- **Quality matters more than quantity**: 1,000 good examples is better than 50,000 mediocre ones.
+- **Loss masking**: the cross-entropy is computed on the answer tokens only.
+- **Limit**: the model learns to imitate, it never sees its own mistakes.
+
+::: lecture
+SFT is the same training as pre-training, next-token prediction with the cross-entropy loss, on a different kind of data: conversations formatted with the chat template, in which the assistant turns are written the way we want the model to answer. A few thousand examples are enough to teach the format and the tone of an assistant, because the base model already has the knowledge; SFT mostly teaches it which of its abilities to use.
+:::
+
+## Where does SFT data come from?
+<!-- type: content -->
+
+- **Human demonstrations**: [InstructGPT](https://www.alphaxiv.org/abs/2203.02155) (2022) used about 13,000 prompts with answers written by labelers.
+- **Synthetic data**: [Self-Instruct](https://www.alphaxiv.org/abs/2212.10560) and [Alpaca](https://crfm.stanford.edu/2023/03/13/alpaca.html) (2023) generated 52,000 instructions and answers with a stronger model, for a few hundred dollars.
+- **From principles**: [Constitutional AI](https://www.alphaxiv.org/abs/2212.08073) (2022): the model answers, critiques its answer against a written principle and revises it; the revisions become the SFT data.
+- **Small but curated**: [LIMA](https://www.alphaxiv.org/abs/2305.11206) (2023) fine-tuned a 65B model on **1,000** carefully chosen examples, with results competitive with much larger datasets.
+- **Open recipes**: [Tülu 3](https://www.alphaxiv.org/abs/2411.15124) (2024) publishes data, code and evaluations for the full post-training pipeline.
+
+. . .
+
+Today, most SFT data is generated or filtered by other models: post-training is largely **distillation** from stronger models.
+
+::: lecture
+The papers are [Ouyang et al. (2022)](https://www.alphaxiv.org/abs/2203.02155) for InstructGPT, [Wang et al. (2023)](https://www.alphaxiv.org/abs/2212.10560) for Self-Instruct, [Taori et al. (2023)](https://crfm.stanford.edu/2023/03/13/alpaca.html) for Alpaca, [Zhou et al. (2023)](https://www.alphaxiv.org/abs/2305.11206) for LIMA and [Lambert et al. (2024)](https://www.alphaxiv.org/abs/2411.15124) for Tülu 3. LIMA formulated the *superficial alignment hypothesis*: the knowledge of the model comes from pre-training, and alignment only teaches it the format in which to present it. SFT on the answers of a stronger model is called *sequence-level distillation* ([Kim and Rush, 2016](https://www.alphaxiv.org/abs/1606.07947)): the student imitates the outputs of the teacher, one sampled answer per prompt. The terms of use of several commercial models forbid using their outputs to train competing models.
+
+Constitutional AI ([Bai et al., 2022](https://www.alphaxiv.org/abs/2212.08073)) replaces human demonstrations by a short list of written principles, the constitution. In its supervised phase, a helpful model answers prompts designed to elicit harmful answers, then critiques its own answer with respect to a principle drawn at random and rewrites it, possibly over several rounds; the model is then fine-tuned on the revised answers. A second phase uses the same principles to produce preferences (RLAIF, Section 4). The idea has several descendants. SELF-ALIGN ([Sun et al., 2023](https://www.alphaxiv.org/abs/2305.03047)) aligned a base LLaMA-65B model with fewer than 300 lines of human annotation, including 16 principles, by generating prompts and answers that follow the principles in context. Deliberative alignment ([Guan et al., 2024](https://www.alphaxiv.org/abs/2412.16339)) puts the relevant safety specification in the system prompt, lets a reasoning model answer with a chain of thought that cites it, filters the answers with a judge that knows the specification, and removes the specification from the training examples: the model learns to recall and apply the rules without seeing them. Training on what a model produces with an instruction in its context, and without the instruction, is called *context distillation*.
+:::
+
+## Loss masking
+<!-- type: content -->
+
+```{python}
+#| eval: true
+#| echo: true
+tokenizer = AutoTokenizer.from_pretrained("gpt2")
+tokenizer.pad_token = tokenizer.eos_token
+
+prompt   = "What is the capital of France?"
+response = "The capital of France is Paris."
+
+prompt_ids   = tokenizer.encode(prompt)
+response_ids = tokenizer.encode(" " + response)
+full_ids     = prompt_ids + response_ids
+
+# -100 tells PyTorch to ignore this position in the cross-entropy loss
+labels = [-100] * len(prompt_ids) + response_ids
+
+print("labels:", labels)
+print("MASKED:", [tokenizer.decode([t]) for t, l in zip(full_ids, labels) if l == -100])
+print("TRAIN: ", [tokenizer.decode([t]) for t, l in zip(full_ids, labels) if l != -100])
+```
+
+The gradient comes from the **answer tokens only**: the model learns to produce the answer, not to repeat the prompt.
+
+::: lecture
+The value $-100$ is the default `ignore_index` of PyTorch's cross-entropy: positions with this label contribute neither to the loss nor to the gradient. In Hugging Face models, the labels are given aligned with the inputs and shifted by one position inside the model, so that the label at position $t$ is predicted from the tokens before it. The prompt is still part of the input: the model reads it, it is simply not trained to produce it.
+:::
+
+## Why cross-entropy?
+<!-- type: content -->
+
+**Cross-entropy = maximum likelihood estimation.** For one token:
+$$\mathcal{L}_{CE} = -\log p_\theta(y_t \mid y_{<t}, x) = -\log \frac{e^{\text{logit}_{y_t}}}{\sum_{v} e^{\text{logit}_v}}$$
+
+- Depends only on the **probability of the correct token**. Its gradient on the logits is $p_v - \mathbb{1}[v = y_t]$: the correct token goes up, and every other token goes down in proportion to its probability.
+- Minimising CE over a dataset = maximising the likelihood of the training data under the model.
+- Equivalently, minimising the KL divergence from the empirical data distribution to the model's distribution.
+
+. . .
+
+**In practice**, SFT loss = cross-entropy **summed over response tokens only** (prompt tokens are masked with `ignore_index=-100` in PyTorch).
+
+::: lecture
+The equivalence with the KL divergence comes from the decomposition $H(p_{\text{data}}, p_\theta) = H(p_{\text{data}}) + \mathrm{KL}(p_{\text{data}} \,\|\, p_\theta)$: the entropy of the data does not depend on $\theta$, so minimising the cross-entropy and minimising the KL divergence have the same solutions. This KL goes from the data to the model: it heavily penalises a model that gives a low probability to an answer of the data, which pushes the model to cover all the answers it has seen. We will meet the other direction, from the model to a reference, in RLHF.
+:::
+
+## SFT with TRL
+<!-- type: example -->
+
+The `trl` library implements the whole pipeline on top of `transformers`:
+
+```python
+from datasets import load_dataset
+from trl import SFTConfig, SFTTrainer
+
+dataset = load_dataset("trl-lib/Capybara", split="train")         # conversations
+trainer = SFTTrainer(
+    model="HuggingFaceTB/SmolLM2-135M",
+    train_dataset=dataset,
+    args=SFTConfig(output_dir="smol-sft", assistant_only_loss=True),  # mask non-assistant tokens
+)
+trainer.train()
+```
+
+The chat template, the loss masking and the batching are handled for us. The companion notebook runs SFT, DPO and GRPO on a 135M model.
+
+## Interview: averaging the SFT loss {.interview}
+<!-- type: interview -->
+
+You fine-tune on conversations whose answers range from 20 to 2,000 tokens, with gradient accumulation over 8 micro-batches. How exactly should the loss be averaged, and does it matter?
+
+To avoid padding, you then pack several conversations into each training sequence of 4,096 tokens. What can go wrong?
+
+::: answer
+**Two natural averages.** With loss masking, the number of trained tokens varies from one example to the next, and the loss can be averaged in two ways: over all the trained tokens of the batch, so that each token has the same weight, or over the tokens of each example first and then over the examples, so that each conversation has the same weight. These are different objectives. The token average is the negative log-likelihood per token of the data, the quantity that maximum likelihood minimises, and with it an answer of 2,000 tokens weighs a hundred times as much as an answer of 20 tokens. The per-example average gives each token of the short answer a weight a hundred times larger than each token of the long one, and therefore favours what short answers teach (format, tone, brevity). Both are acceptable, but the choice should be deliberate. The token average is the usual default.
+
+**The gradient accumulation trap.** Gradient accumulation is meant to reproduce a large batch with several small ones. If each micro-batch computes the mean loss over its own trained tokens and the accumulated gradient is the average of these means, the result is not the token average over the full batch. Suppose that one micro-batch has 10 trained tokens and another one 1,000. In the average of the two means, each token of the first has weight $1/20$ and each token of the second $1/2{,}000$, while the token average over the batch gives every token the weight $1/1{,}010$: the tokens of the small micro-batch count a hundred times more than those of the large one. The correct implementation sums the losses of all the trained tokens and divides by the total number of trained tokens of the accumulated batch, counted before the backward passes, and summed over all the workers with data parallelism.
+
+**Padding and packing.** Padding a batch to its longest sequence wastes compute in proportion to the spread of the lengths: with examples of 500 tokens on average, padded to 4,096, about 88% of the computation is spent on padding. Packing concatenates several examples into each sequence and removes this waste, but done naively it has three problems:
+
+- **Cross-contamination.** With the usual causal mask, the tokens of the second conversation attend to the first one, which is unrelated, and the model learns to use context that will not be there at inference. The fix is a block-diagonal causal mask, restricted to each example, with position ids that restart at zero for each example; the variable-length kernels of FlashAttention implement it at no extra cost.
+- **Boundaries.** The label of the last token of an example is the first token of the next one; this prediction is meaningless and should be masked.
+- **Truncation.** Cutting the stream of examples every 4,096 tokens splits examples in two and separates answers from their prompts. Packing whole examples into sequences is a bin-packing problem, solved well enough by simple greedy heuristics.
+
+Once examples are packed, a per-example average needs the boundaries of the examples, and the token average becomes the natural choice, with the weighting of long answers discussed above.
+
+**Going further.** The same question of normalisation appears in reinforcement learning, with more serious consequences: dividing the loss of each answer by its length, as in the original GRPO objective, creates a bias on the length of the answers (Section 5, *Fixing GRPO*). Changing the normalisation also changes the effective learning rate, so loss values and learning rates can only be compared between runs that average in the same way.
+:::
+
+## Labels from the model itself
+<!-- type: content -->
+
+When a **checker** is available (known answer, unit tests, reward model), the model can write its own labels:
+
+1. sample $K$ answers per prompt from the current model;
+2. keep the answers that pass the checker;
+3. fine-tune on them with SFT, and repeat.
+
+. . .
+
+This is **rejection sampling fine-tuning**, also called expert iteration: [STaR](https://www.alphaxiv.org/abs/2203.14465) (2022), [ReST](https://www.alphaxiv.org/abs/2308.08998) (2023), the post-training of Llama 2 and 3, the third stage of DeepSeek-R1.
+
+::: lecture
+The papers are [Zelikman et al. (2022)](https://www.alphaxiv.org/abs/2203.14465) for STaR, [Yuan et al. (2023)](https://www.alphaxiv.org/abs/2308.01825) for RFT on math problems and [Gulcehre et al. (2023)](https://www.alphaxiv.org/abs/2308.08998) for ReST. The training answers are written in the style of the model, so they are closer to its own distribution than the answers of a human or of another model, and the model only has to learn which of its answers to prefer. STaR adds a trick for the problems on which no sample is correct: the model is given the correct answer as a hint and asked to write a justification for it, which is then used as a label without the hint. This idea, the model with extra information acting as its own teacher, returns in Section 7. Section 3 shows that rejection sampling fine-tuning is a special case of reinforcement learning, with a reward in $\{0, 1\}$ and no negative signal.
+:::
+
+## Labels as distributions: knowledge distillation
+<!-- type: content -->
+
+A teacher gives more than one answer: at each position, it gives a **distribution over the whole vocabulary**.
+
+$$\mathcal{L}_{\text{KD}} = \sum_t \mathrm{KL}\big(p_T(\cdot \mid y_{<t}, x) \,\|\, p_\theta(\cdot \mid y_{<t}, x)\big)$$
+
+- A distribution carries much more information than the single token of a sampled answer.
+- Requires the logits of the teacher, and the same tokenizer.
+- Used for small models: [DistilBERT](https://www.alphaxiv.org/abs/1910.01108) (2019), [Gemma 2](https://www.alphaxiv.org/abs/2408.00118) (2024), Llama 3.2 1B and 3B (2024).
+
+::: lecture
+Knowledge distillation was introduced by [Hinton et al. (2015)](https://www.alphaxiv.org/abs/1503.02531) for classifiers: the student learns from the probabilities that the teacher gives to all the classes, including the wrong ones, which tell it which mistakes are reasonable. For a language model, the sequence $y$ is usually written by the teacher or taken from a dataset, and the loss compares the two distributions at every position, so the student gets a full distribution per token instead of one sampled token. The KL goes from the teacher to the student, as in the cross-entropy with the data: the student must cover all the tokens the teacher finds plausible. The two practical requirements, access to the logits and a shared vocabulary, explain why logit distillation is used within a model family (Gemma, Llama) and why distillation from a commercial model through its API is sequence-level only.
+:::
+
+## What SFT cannot do
+<!-- type: content -->
+
+- It cannot do better than its labels.
+- It has no negative signal.
+- It trains on prefixes written by others.
+
+. . .
+
+> To go further, the model must get feedback on **its own** answers: a **reward**.
+
+::: lecture
+The third point is called *exposure bias*: during training, the model always predicts the next token after a correct prefix, written by a human or a teacher, while at inference it conditions on what it generated itself. After a mistake, it is in a situation that never occurred during training, and nothing in SFT tells it how to recover. The data of SFT is *off-policy*: it does not come from the model being trained. Rejection sampling fine-tuning partly fixes this, since it trains on the model's own answers, but it still throws the wrong ones away. The methods of the next sections give feedback on what the model actually produces, including its mistakes.
+:::
+
+::: {.lecture .notebook}
+## Lab: supervised fine-tuning {#lab-sft .lab}
+
+SFT trains on (prompt, response) pairs with **loss masking**: the cross-entropy loss is computed only on response tokens; the prompt is ignored.
+
+### Loss masking: why it matters
+
+Without masking, the model would be penalized for not predicting the prompt itself, wasting gradient signal on text we already know.
+
+```{python}
+def show_loss_masking(prompt_text, response_text):
+    """Print which tokens are masked (prompt) vs. trained on (response)."""
+    prompt_ids   = instruct_tokenizer.encode(prompt_text,   add_special_tokens=False)
+    response_ids = instruct_tokenizer.encode(" " + response_text, add_special_tokens=False)
+    full_ids = prompt_ids + response_ids
+    labels   = [-100] * len(prompt_ids) + response_ids
+
+    print(f"{'Token':<22} Status")
+    print("-" * 38)
+    for tok_id, label in zip(full_ids, labels):
+        tok    = instruct_tokenizer.decode([tok_id])
+        status = "MASKED (no gradient)" if label == -100 else "TRAIN  ← gradient flows here"
+        print(f"  {tok!r:<20} {status}")
+    return labels
+
+labels = show_loss_masking("What is the capital of France?", "The capital of France is Paris.")
+```
+
+### SFT dataset
+
+We create 44 simple Q&A pairs and fine-tune using `trl.SFTTrainer`.
+
+```{python}
+
+BASE_MODEL    = "HuggingFaceTB/SmolLM2-135M"   # base, not instruct
+sft_tokenizer = AutoTokenizer.from_pretrained(MODEL)   # use instruct tokenizer (has chat template)
+sft_tokenizer.pad_token = sft_tokenizer.eos_token
+
+raw_data = [
+    # Geography
+    ("What is the capital of France?",        "The capital of France is Paris."),
+    ("What is the capital of Germany?",       "The capital of Germany is Berlin."),
+    ("What is the capital of Japan?",         "The capital of Japan is Tokyo."),
+    ("What is the capital of Brazil?",        "The capital of Brazil is Brasilia."),
+    ("What is the largest ocean?",            "The Pacific Ocean is the largest ocean on Earth."),
+    ("Which continent is Australia on?",      "Australia is its own continent."),
+    ("What is the longest river?",            "The Nile is generally considered the longest river."),
+    # Math
+    ("What is 12 + 15?",                      "12 + 15 = 27."),
+    ("What is 7 × 8?",                        "7 × 8 = 56."),
+    ("What is the square root of 144?",       "The square root of 144 is 12."),
+    ("What is 100 divided by 4?",             "100 divided by 4 equals 25."),
+    ("Is 17 a prime number?",                 "Yes, 17 is a prime number."),
+    ("What is 2 to the power of 10?",         "2 to the power of 10 equals 1024."),
+    # Science
+    ("What is the speed of light?",           "The speed of light is approximately 300,000 km/s."),
+    ("What is the chemical formula for water?", "The chemical formula for water is H2O."),
+    ("What planet is closest to the Sun?",    "Mercury is the closest planet to the Sun."),
+    ("What is photosynthesis?",               "Photosynthesis is how plants convert sunlight and CO2 into sugar and oxygen."),
+    ("What is the atomic number of carbon?",  "Carbon has atomic number 6."),
+    ("What is DNA?",                          "DNA carries genetic information in living organisms."),
+    # History
+    ("In what year did World War II end?",    "World War II ended in 1945."),
+    ("Who wrote the Iliad?",                  "The Iliad is attributed to Homer."),
+    ("When did the French Revolution begin?", "The French Revolution began in 1789."),
+    # Programming
+    ("What does CPU stand for?",              "CPU stands for Central Processing Unit."),
+    ("What is a Python list?",                "A Python list is an ordered, mutable collection of elements."),
+    ("What does print() do in Python?",       "The print() function outputs text to the console."),
+    ("What is a function in programming?",    "A function is a reusable block of code that performs a specific task."),
+    ("What is an API?",                       "An API allows different software programs to communicate with each other."),
+    # ML
+    ("What is a neural network?",             "A neural network is a machine learning model made of layers of connected neurons."),
+    ("What is overfitting?",                  "Overfitting occurs when a model memorizes training data and performs poorly on new data."),
+    ("What is gradient descent?",             "Gradient descent iteratively adjusts parameters to minimize a loss function."),
+    ("What is a transformer in ML?",          "A transformer is a neural network that uses self-attention to process sequences in parallel."),
+    ("What does fine-tuning mean?",           "Fine-tuning means continuing to train a pre-trained model on a smaller, task-specific dataset."),
+    ("What is a token in NLP?",               "A token is a unit of text (roughly a word or sub-word) that a language model processes."),
+    # General
+    ("What is the boiling point of water?",   "Water boils at 100 degrees Celsius at standard pressure."),
+    ("How many days are in a leap year?",     "A leap year has 366 days."),
+    ("Who painted the Mona Lisa?",            "Leonardo da Vinci painted the Mona Lisa."),
+    ("Give me three tips for studying.",
+     "1. Space out your sessions instead of cramming. 2. Test yourself rather than just re-reading. 3. Get enough sleep."),
+    ("How do I stay hydrated?",
+     "Drink water regularly throughout the day. Around 2 litres per day is a common guideline."),
+    ("Explain machine learning in simple terms.",
+     "Machine learning is teaching a computer to learn from examples instead of writing explicit rules."),
+    ("What are the benefits of exercise?",
+     "Regular exercise improves cardiovascular health, strengthens muscles, boosts mood, and aids weight management."),
+    ("How does a search engine work?",
+     "A search engine crawls the web, indexes pages, and ranks them by relevance when you search."),
+    ("What is recursion?",
+     "Recursion is when a function calls itself. For example, a factorial function calls itself with a smaller number until the base case."),
+    ("What does HTTP stand for?",
+     "HTTP stands for HyperText Transfer Protocol, the foundation of data communication on the web."),
+    ("What is the speed of sound in air?",
+     "Sound travels at about 343 metres per second in air at room temperature."),
+]
+
+def format_for_sft(prompt_text, response_text):
+    messages = [
+        {"role": "system",    "content": "You are a helpful assistant."},
+        {"role": "user",      "content": prompt_text},
+        {"role": "assistant", "content": response_text},
+    ]
+    return sft_tokenizer.apply_chat_template(messages, tokenize=False)
+
+sft_dataset = Dataset.from_dict({
+    "text": [format_for_sft(p, r) for p, r in raw_data]
+})
+print(f"Dataset: {len(sft_dataset)} examples")
+print()
+print("First formatted example:")
+print(sft_dataset[0]["text"])
+```
+
+### Fine-tuning with SFTTrainer
+
+We load the **base** (unaligned) SmolLM2-135M and fine-tune it on our dataset. The dataset is given as plain text, so the trainer computes the loss on every token, prompt included: with such short prompts this makes little difference. To mask the prompt, give the dataset as prompt-completion pairs, or as conversations with `assistant_only_loss=True` as on the slide.
+
+```{python}
+from trl import SFTTrainer, SFTConfig
+
+sft_model = AutoModelForCausalLM.from_pretrained(BASE_MODEL, dtype=torch.bfloat16).to(device)
+
+sft_config = SFTConfig(
+    output_dir="/tmp/sft_smollm",
+    num_train_epochs=10,
+    per_device_train_batch_size=4,
+    gradient_accumulation_steps=2,
+    learning_rate=2e-4,
+    warmup_steps=10,
+    logging_steps=10,
+    save_strategy="no",
+    bf16=(device != "cpu"),
+    report_to="none",
+    max_length=256,
+)
+
+trainer = SFTTrainer(
+    model=sft_model,
+    args=sft_config,
+    train_dataset=sft_dataset,
+    processing_class=sft_tokenizer,
+)
+
+print("Starting SFT...")
+result = trainer.train()
+sft_model.eval()
+print(f"Done. Final loss: {result.training_loss:.4f}")
+```
+
+```{python}
+# Plot training loss
+log = trainer.state.log_history
+steps  = [x["step"] for x in log if "loss" in x]
+losses = [x["loss"]  for x in log if "loss" in x]
+
+plt.figure(figsize=(7, 3))
+plt.plot(steps, losses, marker="o", markersize=4)
+plt.xlabel("Step"); plt.ylabel("Loss")
+plt.title("SFT training loss"); plt.grid(True, alpha=0.3); plt.tight_layout(); plt.show()
+```
+
+```{python}
+# Test the SFT model
+for q in ["What is the capital of France?", "What is 7 × 8?", "What is a neural network?"]:
+    ans = generate(make_prompt(q), mdl=sft_model, tok=sft_tokenizer)
+    print(f"Q: {q}")
+    print(f"A: {ans}")
+    print()
+```
+:::

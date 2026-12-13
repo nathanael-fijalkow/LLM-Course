@@ -271,19 +271,20 @@ plt.title("Scaled initialization keeps the stream stable"); plt.tight_layout(); 
 ```
 :::
 
-## LayerNorm and RMSNorm
+## LayerNorm and RMSNorm {.smaller}
 <!-- type: content -->
 
-**LayerNorm** normalizes each token vector over its features:
-$$\mathrm{LN}(x) = \gamma \odot \frac{x - \mu}{\sqrt{\sigma^2 + \epsilon}} + \beta$$
+**LayerNorm** normalizes each token vector over its $d$ features, with $\mu$ and $\sigma$ their mean and standard deviation:
+$$\mathrm{LN}(x) = \gamma \odot \frac{x - \mu}{\sigma} + \beta$$
 
 . . .
 
 **RMSNorm** (2019) drops the centering and the bias, cheaper and just as good: the default since Llama (2023).
-$$\mathrm{RMSNorm}(x) = \gamma \odot \frac{x}{\sqrt{\frac{1}{d}\sum_i x_i^2 + \epsilon}}$$
+$$\mathrm{RMSNorm}(x) = \gamma \odot \frac{x}{\mathrm{RMS}(x)}$$
+with the root mean square $\mathrm{RMS}(x) = \sqrt{\frac{1}{d}\sum_i x_i^2}$ in place of $\sigma$.
 
 ::: lecture
-LayerNorm (Ba et al., 2016) computes the mean $\mu$ and the variance $\sigma^2$ of the $d$ features of one token, for each token separately, unlike batch normalization, which averages over the batch. The learned vectors $\gamma$ and $\beta$ restore a scale and an offset for each feature. Zhang and Sennrich (2019) observed that the re-centering contributes little and that the re-scaling is what stabilizes training: RMSNorm divides by the root mean square of the features and keeps only $\gamma$. It saves one reduction per token and one parameter vector per normalization, a small gain that costs nothing in quality.
+LayerNorm (Ba et al., 2016) computes the mean $\mu$ and the variance $\sigma^2$ of the $d$ features of one token, for each token separately, unlike batch normalization, which averages over the batch. The learned vectors $\gamma$ and $\beta$ restore a scale and an offset for each feature. Zhang and Sennrich (2019) observed that the re-centering contributes little and that the re-scaling is what stabilizes training: RMSNorm divides by the root mean square of the features and keeps only $\gamma$. It saves one reduction per token and one parameter vector per normalization, a small gain that costs nothing in quality. The root mean square is not the standard deviation: $\mathrm{RMS}(x)^2 = \sigma^2 + \mu^2$, and the two are equal only when the features have mean 0. In practice, both formulas add a small constant $\epsilon$ under the square root, to avoid dividing by 0.
 :::
 
 ## Where to normalize

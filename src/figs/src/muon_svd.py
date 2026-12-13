@@ -1,7 +1,7 @@
 """Draw src/figs/muon_svd.svg: what the singular value decomposition says, and what Muon does with it.
 
-A 2 x 2 matrix M = U Sigma V^T maps the unit circle to an ellipse: the input directions v_1, v_2 (columns of V)
-are sent to sigma_1 u_1 and sigma_2 u_2 (columns of U, stretched by the singular values). Muon replaces M by
+A 2 x 2 matrix M = U Sigma V^T maps the unit circle to an ellipse, with axes sigma_1 u_1 and sigma_2 u_2 (the
+images of the input directions v_1, v_2). Muon replaces M by
 U V^T, which sends v_i to u_i: the same directions, with every singular value set to 1, so the circle is mapped
 to a circle.
 """
@@ -21,12 +21,11 @@ M = U @ np.diag(S) @ V.T
 t = np.linspace(0, 2 * np.pi, 400)
 circle = np.stack([np.cos(t), np.sin(t)])
 
-fig, axes = plt.subplots(1, 3, figsize=(13, 4.6), facecolor="none")
+fig, axes = plt.subplots(1, 2, figsize=(9, 4.6), facecolor="none")
 panels = [
-    (axes[0], circle, [(V[:, 0], r"$v_1$", blue), (V[:, 1], r"$v_2$", orange)], r"input: the unit circle"),
-    (axes[1], M @ circle, [(S[0] * U[:, 0], r"$\sigma_1 u_1$", blue), (S[1] * U[:, 1], r"$\sigma_2 u_2$", orange)],
-     r"$M = U \Sigma V^\top$: an ellipse"),
-    (axes[2], U @ V.T @ circle, [(U[:, 0], r"$u_1$", blue), (U[:, 1], r"$u_2$", orange)],
+    (axes[0], M @ circle, [(S[0] * U[:, 0], r"$\sigma_1 u_1$", blue), (S[1] * U[:, 1], r"$\sigma_2 u_2$", orange)],
+     r"$M$: the circle becomes an ellipse"),
+    (axes[1], U @ V.T @ circle, [(U[:, 0], r"$u_1$", blue), (U[:, 1], r"$u_2$", orange)],
      r"$U V^\top$: all $\sigma_i$ set to 1"),
 ]
 for ax, curve, arrows, title in panels:
@@ -34,7 +33,7 @@ for ax, curve, arrows, title in panels:
     ax.plot(curve[0], curve[1], color=green, lw=2)
     for vec, label, colour in arrows:
         ax.annotate("", xy=vec, xytext=(0, 0), arrowprops=dict(arrowstyle="-|>", color=colour, lw=2.5, mutation_scale=18))
-        off = 0.22 * vec / np.linalg.norm(vec)
+        off = (0.22 if np.linalg.norm(vec) > 0.9 else 0.55) * vec / np.linalg.norm(vec)   # short arrows: clear the ellipse
         ax.text(vec[0] + off[0], vec[1] + off[1], label, color=colour, fontsize=20, ha="center", va="center")
     ax.axhline(0, color=grid, lw=1)
     ax.axvline(0, color=grid, lw=1)
@@ -43,7 +42,7 @@ for ax, curve, arrows, title in panels:
     ax.set_aspect("equal")
     ax.axis("off")
     ax.set_title(title, color=fg, fontsize=17)
-for x0, x1 in ((0.335, 0.365), (0.655, 0.685)):
-    fig.text((x0 + x1) / 2, 0.5, r"$\rightarrow$", color=muted, fontsize=30, ha="center", va="center")
+for x in (0.5,):
+    fig.text(x, 0.5, r"$\rightarrow$", color=muted, fontsize=30, ha="center", va="center")
 print("singular values of M:", np.linalg.svd(M, compute_uv=False).round(3))
 style.save(fig, "muon_svd")

@@ -65,6 +65,7 @@ function Meta(meta)
     links.github = "https://github.com/" .. repo .. "/blob/main/notebooks/" .. stem .. ".ipynb"
   end
   -- From the notebook: absolute when site-url is the published site
+  links.site = site
   links.notes = site .. "notes/" .. stem .. ".html"
   links.slides_from_notebook = site .. "slides/" .. stem .. ".html"
   links.slides_from_notes = "../slides/" .. stem .. ".html"
@@ -214,6 +215,67 @@ local function add_header_links()
   }
 end
 
+-- Sections and their dependencies (src/sections.py). Section S of Part P is "P.S"; a heading
+-- `# S. Title {#id requires="2.1 1"}` gets the line "Section P.S · builds on 2.1 Title, Part 1: Title",
+-- with links to the slides, the notes, or the published notes from the notebook.
+local function section_requires()
+  local registry
+  local function load()
+    if registry ~= nil then return registry end
+    registry = false
+    local dir = (quarto.project and quarto.project.directory) or pandoc.path.directory(quarto.doc.input_file)
+    local f = io.open(pandoc.path.join({ dir, "sections.json" }), "r")
+    if f then
+      registry = pandoc.json.decode(f:read("a"))
+      f:close()
+    end
+    return registry
+  end
+  local part = tonumber(stem:sub(1, 2))
+
+  local function target(deck, anchor)
+    local fmt = current()
+    if fmt == "slides" then
+      return (deck == stem and "" or deck .. ".html") .. (anchor and ("#/" .. anchor) or "")
+    elseif fmt == "lecture" then
+      return (deck == stem and "" or deck .. ".html") .. (anchor and ("#" .. anchor) or "")
+    end
+    return (links.site or "../") .. "notes/" .. deck .. ".html" .. (anchor and ("#" .. anchor) or "")
+  end
+
+  return {
+    Header = function(el)
+      if el.level ~= 1 or part == nil then return nil end
+      local num = pandoc.utils.stringify(el.content):match("^(%d+)%.%s")
+      if not num then return nil end
+      local requires = el.attributes["requires"]
+      el.attributes["requires"] = nil
+      local reg = load()
+      local line = pandoc.List({ pandoc.Strong({ pandoc.Str("Section " .. part .. "." .. num) }) })
+      local ids = {}
+      for id in (requires or ""):gmatch("%S+") do ids[#ids + 1] = id end
+      if #ids == 0 then
+        line:extend({ pandoc.Str(" · no prerequisite in the course") })
+      else
+        line:extend({ pandoc.Str(" · builds on ") })
+        for k, id in ipairs(ids) do
+          if k > 1 then line:insert(pandoc.Str(", ")) end
+          local s = reg and reg.sections[id]
+          local p = reg and reg.parts[id]
+          if s then
+            line:insert(link(id .. " " .. s.title, target(s.deck, s.anchor)))
+          elseif p then
+            line:insert(link(p.title, target(p.deck, nil)))
+          else
+            line:insert(pandoc.Str(id))
+          end
+        end
+      end
+      return { el, pandoc.Div({ pandoc.Para(line) }, pandoc.Attr("", { "requires" })) }
+    end,
+  }
+end
+
 -- Interview questions: out of the notebook, and a distinct fold for their answers in the notes
 local function interview_sections()
   return {
@@ -243,6 +305,7 @@ end
 return {
   { Meta = Meta },
   filter_blocks(),
+  section_requires(),
   interview_sections(),
   add_header_links(),
 }

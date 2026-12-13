@@ -1,0 +1,929 @@
+{
+ "parts": {
+  "0": {
+   "title": "Part 0: Perspectives on Generative AI",
+   "deck": "00_perspectives"
+  },
+  "1": {
+   "title": "Part 1: Transformers 101",
+   "deck": "01_transformers_101"
+  },
+  "2": {
+   "title": "Part 2: Advanced Architectures",
+   "deck": "02_advanced_architectures"
+  },
+  "3": {
+   "title": "Part 3: Tokenization",
+   "deck": "03_tokenization"
+  },
+  "4": {
+   "title": "Part 4: Pre-training",
+   "deck": "04_pretraining"
+  },
+  "5": {
+   "title": "Part 5: Post-training",
+   "deck": "05_post_training"
+  },
+  "6": {
+   "title": "Part 6: Semantic Search",
+   "deck": "06_semantic_search"
+  },
+  "7": {
+   "title": "Part 7: Function Calling & Agents",
+   "deck": "07_function_calling_agents"
+  },
+  "8": {
+   "title": "Part 8: Grammar Alignment",
+   "deck": "08_grammar_alignment"
+  },
+  "9": {
+   "title": "Part 9: Mechanistic Interpretability",
+   "deck": "09_mech_interp"
+  },
+  "10": {
+   "title": "Part 10: World Models",
+   "deck": "10_world_models"
+  },
+  "11": {
+   "title": "Part 11: Watermarking",
+   "deck": "11_watermarking"
+  }
+ },
+ "sections": {
+  "0.1": {
+   "title": "What has changed",
+   "deck": "00_perspectives",
+   "anchor": "1-changed",
+   "file": "00_perspectives/01_what_has_changed.qmd",
+   "requires": []
+  },
+  "0.2": {
+   "title": "Working with Something Faster than You",
+   "deck": "00_perspectives",
+   "anchor": "2-working",
+   "file": "00_perspectives/02_working_something_faster_than.qmd",
+   "requires": []
+  },
+  "0.3": {
+   "title": "The Same Core Skills",
+   "deck": "00_perspectives",
+   "anchor": "3-core",
+   "file": "00_perspectives/03_same_core_skills.qmd",
+   "requires": []
+  },
+  "1.0": {
+   "title": "Language models",
+   "deck": "01_transformers_101",
+   "anchor": "0-language-models",
+   "file": "01_transformers_101/00_language_models.qmd",
+   "requires": []
+  },
+  "1.1": {
+   "title": "Tokenization",
+   "deck": "01_transformers_101",
+   "anchor": "1-tokenization",
+   "file": "01_transformers_101/01_tokenization.qmd",
+   "requires": []
+  },
+  "1.2": {
+   "title": "Embeddings",
+   "deck": "01_transformers_101",
+   "anchor": "2-embeddings",
+   "file": "01_transformers_101/02_embeddings.qmd",
+   "requires": [
+    "1.1"
+   ]
+  },
+  "1.3": {
+   "title": "Multi-Layer Perceptron (MLP)",
+   "deck": "01_transformers_101",
+   "anchor": "3-MLP",
+   "file": "01_transformers_101/03_multi_layer_perceptron.qmd",
+   "requires": [
+    "1.0",
+    "1.2"
+   ]
+  },
+  "1.4": {
+   "title": "Self-Attention",
+   "deck": "01_transformers_101",
+   "anchor": "4-Self-Attention",
+   "file": "01_transformers_101/04_self_attention.qmd",
+   "requires": [
+    "1.3"
+   ]
+  },
+  "1.5": {
+   "title": "Blocks",
+   "deck": "01_transformers_101",
+   "anchor": "5-blocks",
+   "file": "01_transformers_101/05_blocks.qmd",
+   "requires": [
+    "1.4"
+   ]
+  },
+  "1.6": {
+   "title": "The Decoder Transformer and Generation",
+   "deck": "01_transformers_101",
+   "anchor": "6-decoder-transformer",
+   "file": "01_transformers_101/06_decoder_transformer.qmd",
+   "requires": [
+    "1.5"
+   ]
+  },
+  "1.7": {
+   "title": "Using Hugging Face Models",
+   "deck": "01_transformers_101",
+   "anchor": "7-hugging-face",
+   "file": "01_transformers_101/07_using_hugging_face_models.qmd",
+   "requires": [
+    "1.6"
+   ]
+  },
+  "2.1": {
+   "title": "Optimization",
+   "deck": "02_advanced_architectures",
+   "anchor": "1-optim",
+   "file": "02_advanced_architectures/01_optimization.qmd",
+   "requires": [
+    "1"
+   ]
+  },
+  "2.2": {
+   "title": "Mixture of Experts",
+   "deck": "02_advanced_architectures",
+   "anchor": "2-moe",
+   "file": "02_advanced_architectures/02_mixture_experts.qmd",
+   "requires": [
+    "2.1"
+   ]
+  },
+  "2.3": {
+   "title": "Residuals and Normalization",
+   "deck": "02_advanced_architectures",
+   "anchor": "3-residual",
+   "file": "02_advanced_architectures/03_residuals_normalization.qmd",
+   "requires": []
+  },
+  "2.4": {
+   "title": "The MLP Block",
+   "deck": "02_advanced_architectures",
+   "anchor": "4-swiglu",
+   "file": "02_advanced_architectures/04_activations_swiglu.qmd",
+   "requires": [
+    "2.2"
+   ]
+  },
+  "2.5": {
+   "title": "Positional Information",
+   "deck": "02_advanced_architectures",
+   "anchor": "5-positions",
+   "file": "02_advanced_architectures/05_positional_information.qmd",
+   "requires": []
+  },
+  "2.6": {
+   "title": "Beyond Attention: State Space Models",
+   "deck": "02_advanced_architectures",
+   "anchor": "6-ssm",
+   "file": "02_advanced_architectures/06_beyond_attention_state_space.qmd",
+   "requires": [
+    "1"
+   ]
+  },
+  "2.7": {
+   "title": "Looped Transformers",
+   "deck": "02_advanced_architectures",
+   "anchor": "7-looped",
+   "file": "02_advanced_architectures/07_looped_transformers.qmd",
+   "requires": [
+    "2.3",
+    "2.6"
+   ]
+  },
+  "3.0": {
+   "title": "Why Tokenization Matters",
+   "deck": "03_tokenization",
+   "anchor": "0-why",
+   "file": "03_tokenization/00_why_tokenization_matters.qmd",
+   "requires": []
+  },
+  "3.1": {
+   "title": "Bytes, Characters, and Unicode",
+   "deck": "03_tokenization",
+   "anchor": "1-unicode",
+   "file": "03_tokenization/01_bytes_characters_unicode.qmd",
+   "requires": []
+  },
+  "3.2": {
+   "title": "The Tokenization Pipeline",
+   "deck": "03_tokenization",
+   "anchor": "2-pipeline",
+   "file": "03_tokenization/02_tokenization_pipeline.qmd",
+   "requires": [
+    "3.0"
+   ]
+  },
+  "3.3": {
+   "title": "Byte-Pair Encoding (BPE)",
+   "deck": "03_tokenization",
+   "anchor": "3-bpe",
+   "file": "03_tokenization/03_byte_pair_encoding.qmd",
+   "requires": [
+    "3.2"
+   ]
+  },
+  "3.4": {
+   "title": "WordPiece and Unigram",
+   "deck": "03_tokenization",
+   "anchor": "4-wordpiece",
+   "file": "03_tokenization/04_wordpiece_unigram.qmd",
+   "requires": [
+    "1",
+    "3.3"
+   ]
+  },
+  "3.5": {
+   "title": "Tokenizers in Practice",
+   "deck": "03_tokenization",
+   "anchor": "5-practice",
+   "file": "03_tokenization/05_tokenizers_practice.qmd",
+   "requires": [
+    "1",
+    "3.3"
+   ]
+  },
+  "3.6": {
+   "title": "Pathologies of Tokenization",
+   "deck": "03_tokenization",
+   "anchor": "6-pathologies",
+   "file": "03_tokenization/06_pathologies_tokenization.qmd",
+   "requires": [
+    "3.4",
+    "3.5"
+   ]
+  },
+  "3.7": {
+   "title": "Beyond Tokens: Byte-Level Models",
+   "deck": "03_tokenization",
+   "anchor": "7-blt",
+   "file": "03_tokenization/07_beyond_tokens_byte_level.qmd",
+   "requires": [
+    "1",
+    "3.3"
+   ]
+  },
+  "4.1": {
+   "title": "The Objective",
+   "deck": "04_pretraining",
+   "anchor": "1-objective",
+   "file": "04_pretraining/01_objective.qmd",
+   "requires": [
+    "1"
+   ]
+  },
+  "4.2": {
+   "title": "Data Loading and the Training Loop",
+   "deck": "04_pretraining",
+   "anchor": "2-loop",
+   "file": "04_pretraining/02_data_loading_training_loop.qmd",
+   "requires": [
+    "2",
+    "3",
+    "4.1"
+   ]
+  },
+  "4.3": {
+   "title": "Optimization at Scale",
+   "deck": "04_pretraining",
+   "anchor": "3-optimization",
+   "file": "04_pretraining/03_optimization_at_scale.qmd",
+   "requires": [
+    "4.2"
+   ]
+  },
+  "4.4": {
+   "title": "Data",
+   "deck": "04_pretraining",
+   "anchor": "4-data",
+   "file": "04_pretraining/04_data.qmd",
+   "requires": [
+    "4.2"
+   ]
+  },
+  "4.5": {
+   "title": "Scaling Laws",
+   "deck": "04_pretraining",
+   "anchor": "5-scaling",
+   "file": "04_pretraining/05_scaling_laws.qmd",
+   "requires": [
+    "4.2"
+   ]
+  },
+  "4.6": {
+   "title": "Emergence and Induction Heads",
+   "deck": "04_pretraining",
+   "anchor": "6-induction",
+   "file": "04_pretraining/06_emergence_induction_heads.qmd",
+   "requires": [
+    "4.5"
+   ]
+  },
+  "4.7": {
+   "title": "Modern Pre-training Recipes",
+   "deck": "04_pretraining",
+   "anchor": "7-recipes",
+   "file": "04_pretraining/07_modern_pre_training_recipes.qmd",
+   "requires": [
+    "4.4"
+   ]
+  },
+  "5.0": {
+   "title": "Lifecycle of a Language Model",
+   "deck": "05_post_training",
+   "anchor": "0-lifecycle",
+   "file": "05_post_training/00_lifecycle_language_model.qmd",
+   "requires": [
+    "1",
+    "3",
+    "4"
+   ]
+  },
+  "5.1": {
+   "title": "What is Alignment?",
+   "deck": "05_post_training",
+   "anchor": "1-alignment",
+   "file": "05_post_training/01_what_is_alignment.qmd",
+   "requires": []
+  },
+  "5.2": {
+   "title": "Learning from Labels",
+   "deck": "05_post_training",
+   "anchor": "2-labels",
+   "file": "05_post_training/02_learning_from_labels.qmd",
+   "requires": [
+    "5.1"
+   ]
+  },
+  "5.3": {
+   "title": "Reinforcement Learning for LLMs",
+   "deck": "05_post_training",
+   "anchor": "3-rl",
+   "file": "05_post_training/03_reinforcement_learning_llms.qmd",
+   "requires": [
+    "5.2"
+   ]
+  },
+  "5.4": {
+   "title": "Rewards Learned from Preferences",
+   "deck": "05_post_training",
+   "anchor": "4-preferences",
+   "file": "05_post_training/04_rewards_learned_from_preferences.qmd",
+   "requires": [
+    "5.3"
+   ]
+  },
+  "5.5": {
+   "title": "Verifiable Rewards",
+   "deck": "05_post_training",
+   "anchor": "5-verifiable",
+   "file": "05_post_training/05_verifiable_rewards.qmd",
+   "requires": [
+    "5.3"
+   ]
+  },
+  "5.6": {
+   "title": "Beyond Verifiable Rewards",
+   "deck": "05_post_training",
+   "anchor": "6-beyond-verifiable",
+   "file": "05_post_training/06_beyond_verifiable_rewards.qmd",
+   "requires": [
+    "5.5"
+   ]
+  },
+  "5.7": {
+   "title": "Dense Rewards from a Teacher",
+   "deck": "05_post_training",
+   "anchor": "7-dense-rewards",
+   "file": "05_post_training/07_dense_rewards_from_teacher.qmd",
+   "requires": [
+    "5.5"
+   ]
+  },
+  "5.8": {
+   "title": "Parameter-Efficient Fine-Tuning (LoRA)",
+   "deck": "05_post_training",
+   "anchor": "8-lora",
+   "file": "05_post_training/08_parameter_efficient_fine_tuning.qmd",
+   "requires": [
+    "1",
+    "5.5"
+   ]
+  },
+  "5.9": {
+   "title": "Evaluating Post-Trained Models",
+   "deck": "05_post_training",
+   "anchor": "9-evaluation",
+   "file": "05_post_training/09_evaluating_post_trained_models.qmd",
+   "requires": [
+    "5.4"
+   ]
+  },
+  "6.0": {
+   "title": "Semantic Search",
+   "deck": "06_semantic_search",
+   "anchor": "0-semantic-search",
+   "file": "06_semantic_search/00_semantic_search.qmd",
+   "requires": []
+  },
+  "6.1": {
+   "title": "Retrieval-Augmented Generation (RAG)",
+   "deck": "06_semantic_search",
+   "anchor": "1-rag",
+   "file": "06_semantic_search/01_retrieval_augmented_generation.qmd",
+   "requires": [
+    "4",
+    "5"
+   ]
+  },
+  "6.2": {
+   "title": "Chunking",
+   "deck": "06_semantic_search",
+   "anchor": "2-chunking",
+   "file": "06_semantic_search/02_chunking.qmd",
+   "requires": [
+    "3"
+   ]
+  },
+  "6.3": {
+   "title": "Sparse Embeddings",
+   "deck": "06_semantic_search",
+   "anchor": "3-sparse-embeddings",
+   "file": "06_semantic_search/03_sparse_embeddings.qmd",
+   "requires": [
+    "6.1",
+    "6.2"
+   ]
+  },
+  "6.4": {
+   "title": "Dense Embeddings",
+   "deck": "06_semantic_search",
+   "anchor": "4-dense-embeddings",
+   "file": "06_semantic_search/04_dense_embeddings.qmd",
+   "requires": [
+    "1",
+    "6.3"
+   ]
+  },
+  "6.5": {
+   "title": "(Approximate) Nearest Neighbours",
+   "deck": "06_semantic_search",
+   "anchor": "5-ann",
+   "file": "06_semantic_search/05_nearest_neighbours.qmd",
+   "requires": [
+    "6.4"
+   ]
+  },
+  "6.6": {
+   "title": "Cross-Encoders",
+   "deck": "06_semantic_search",
+   "anchor": "6-cross-encoders",
+   "file": "06_semantic_search/06_cross_encoders.qmd",
+   "requires": [
+    "6.3"
+   ]
+  },
+  "6.7": {
+   "title": "Multi-Vector Embeddings",
+   "deck": "06_semantic_search",
+   "anchor": "7-multi-vector",
+   "file": "06_semantic_search/07_multi_vector_embeddings.qmd",
+   "requires": [
+    "6.4"
+   ]
+  },
+  "6.8": {
+   "title": "The Bag of Tricks",
+   "deck": "06_semantic_search",
+   "anchor": "8-bag-of-tricks",
+   "file": "06_semantic_search/08_bag_tricks.qmd",
+   "requires": [
+    "6.5",
+    "6.6",
+    "6.7"
+   ]
+  },
+  "6.9": {
+   "title": "Evaluation and Perspectives",
+   "deck": "06_semantic_search",
+   "anchor": "9-perspectives",
+   "file": "06_semantic_search/09_evaluation_perspectives.qmd",
+   "requires": [
+    "6.8"
+   ]
+  },
+  "7.0": {
+   "title": "The Running Example: Zork",
+   "deck": "07_function_calling_agents",
+   "anchor": "0-zork",
+   "file": "07_function_calling_agents/00_running_example_zork.qmd",
+   "requires": []
+  },
+  "7.1": {
+   "title": "Tool Calling Foundations",
+   "deck": "07_function_calling_agents",
+   "anchor": "1-tools",
+   "file": "07_function_calling_agents/01_tool_calling_foundations.qmd",
+   "requires": [
+    "5",
+    "7.0"
+   ]
+  },
+  "7.2": {
+   "title": "Agent Loops and State",
+   "deck": "07_function_calling_agents",
+   "anchor": "2-loops",
+   "file": "07_function_calling_agents/02_agent_loops_state.qmd",
+   "requires": [
+    "1",
+    "6",
+    "7.1"
+   ]
+  },
+  "7.3": {
+   "title": "Agent Environments, Safety, and Evaluation",
+   "deck": "07_function_calling_agents",
+   "anchor": "3-environments",
+   "file": "07_function_calling_agents/03_agent_environments_safety_evaluation.qmd",
+   "requires": [
+    "7.2"
+   ]
+  },
+  "7.4": {
+   "title": "Orchestration and Multi-Agent Systems",
+   "deck": "07_function_calling_agents",
+   "anchor": "4-orchestration",
+   "file": "07_function_calling_agents/04_orchestration_multi_agent_systems.qmd",
+   "requires": [
+    "7.0"
+   ]
+  },
+  "7.5": {
+   "title": "Frameworks and Packages",
+   "deck": "07_function_calling_agents",
+   "anchor": "5-frameworks",
+   "file": "07_function_calling_agents/05_frameworks_packages.qmd",
+   "requires": [
+    "7.1"
+   ]
+  },
+  "7.6": {
+   "title": "Observability",
+   "deck": "07_function_calling_agents",
+   "anchor": "6-observability",
+   "file": "07_function_calling_agents/06_observability.qmd",
+   "requires": [
+    "7.2"
+   ]
+  },
+  "7.7": {
+   "title": "Skills",
+   "deck": "07_function_calling_agents",
+   "anchor": "7-skills",
+   "file": "07_function_calling_agents/07_skills.qmd",
+   "requires": [
+    "7.2",
+    "7.4"
+   ]
+  },
+  "7.8": {
+   "title": "Model Context Protocol (MCP)",
+   "deck": "07_function_calling_agents",
+   "anchor": "8-mcp",
+   "file": "07_function_calling_agents/08_model_context_protocol.qmd",
+   "requires": [
+    "7.3",
+    "7.7"
+   ]
+  },
+  "8.1": {
+   "title": "Structured Outputs",
+   "deck": "08_grammar_alignment",
+   "anchor": "1-structured",
+   "file": "08_grammar_alignment/01_structured_outputs.qmd",
+   "requires": [
+    "7"
+   ]
+  },
+  "8.2": {
+   "title": "Constrained Decoding",
+   "deck": "08_grammar_alignment",
+   "anchor": "2-masking",
+   "file": "08_grammar_alignment/02_constrained_decoding.qmd",
+   "requires": []
+  },
+  "8.3": {
+   "title": "From Grammars to Token Masks",
+   "deck": "08_grammar_alignment",
+   "anchor": "3-automata",
+   "file": "08_grammar_alignment/03_from_grammars_token_masks.qmd",
+   "requires": [
+    "3",
+    "5",
+    "8.2"
+   ]
+  },
+  "8.4": {
+   "title": "Masking Distorts the Distribution",
+   "deck": "08_grammar_alignment",
+   "anchor": "4-distortion",
+   "file": "08_grammar_alignment/04_masking_distorts_distribution.qmd",
+   "requires": [
+    "8.3"
+   ]
+  },
+  "8.5": {
+   "title": "Grammar-Aligned Sampling",
+   "deck": "08_grammar_alignment",
+   "anchor": "5-gad",
+   "file": "08_grammar_alignment/05_grammar_aligned_sampling.qmd",
+   "requires": [
+    "8.4"
+   ]
+  },
+  "8.6": {
+   "title": "Inference-Time Search",
+   "deck": "08_grammar_alignment",
+   "anchor": "6-search",
+   "file": "08_grammar_alignment/06_inference_time_search.qmd",
+   "requires": [
+    "8.5"
+   ]
+  },
+  "8.7": {
+   "title": "In Practice",
+   "deck": "08_grammar_alignment",
+   "anchor": "7-practice",
+   "file": "08_grammar_alignment/07_practice.qmd",
+   "requires": [
+    "8.4"
+   ]
+  },
+  "9.1": {
+   "title": "Introduction to Mechanistic Interpretability",
+   "deck": "09_mech_interp",
+   "anchor": "1-intro",
+   "file": "09_mech_interp/01_introduction_mechanistic_interpretability.qmd",
+   "requires": [
+    "1"
+   ]
+  },
+  "9.2": {
+   "title": "Linear Probes",
+   "deck": "09_mech_interp",
+   "anchor": "2-probes",
+   "file": "09_mech_interp/02_linear_probes.qmd",
+   "requires": [
+    "9.1"
+   ]
+  },
+  "9.3": {
+   "title": "Logit Attribution and Lenses",
+   "deck": "09_mech_interp",
+   "anchor": "3-dla",
+   "file": "09_mech_interp/03_direct_logit_attribution.qmd",
+   "requires": [
+    "9.1"
+   ]
+  },
+  "9.4": {
+   "title": "Activation Patching",
+   "deck": "09_mech_interp",
+   "anchor": "4-patching",
+   "file": "09_mech_interp/04_activation_patching.qmd",
+   "requires": [
+    "9.2",
+    "9.3"
+   ]
+  },
+  "9.5": {
+   "title": "From Patching to Circuits",
+   "deck": "09_mech_interp",
+   "anchor": "5-circuits",
+   "file": "09_mech_interp/05_circuits.qmd",
+   "requires": [
+    "9.4"
+   ]
+  },
+  "9.6": {
+   "title": "Steering and Representation Engineering",
+   "deck": "09_mech_interp",
+   "anchor": "6-steering",
+   "file": "09_mech_interp/06_steering.qmd",
+   "requires": [
+    "9.2",
+    "9.4"
+   ]
+  },
+  "9.7": {
+   "title": "Superposition",
+   "deck": "09_mech_interp",
+   "anchor": "7-superposition",
+   "file": "09_mech_interp/07_superposition.qmd",
+   "requires": [
+    "9.1"
+   ]
+  },
+  "9.8": {
+   "title": "Sparse Autoencoders",
+   "deck": "09_mech_interp",
+   "anchor": "8-sae",
+   "file": "09_mech_interp/08_sparse_autoencoders.qmd",
+   "requires": [
+    "9.3",
+    "9.7"
+   ]
+  },
+  "9.9": {
+   "title": "What Can Go Wrong with SAEs",
+   "deck": "09_mech_interp",
+   "anchor": "9-sae-limits",
+   "file": "09_mech_interp/09_sae_pathologies.qmd",
+   "requires": [
+    "9.8"
+   ]
+  },
+  "9.10": {
+   "title": "Beyond SAEs: Transcoders and Attribution Graphs",
+   "deck": "09_mech_interp",
+   "anchor": "10-attribution",
+   "file": "09_mech_interp/10_beyond_saes.qmd",
+   "requires": [
+    "9.5",
+    "9.9"
+   ]
+  },
+  "10.1": {
+   "title": "World Models in Neural Networks",
+   "deck": "10_world_models",
+   "anchor": "1-world-models",
+   "file": "10_world_models/01_world_models.qmd",
+   "requires": []
+  },
+  "10.2": {
+   "title": "Case Study: Othello-GPT",
+   "deck": "10_world_models",
+   "anchor": "2-othello",
+   "file": "10_world_models/02_othello_gpt.qmd",
+   "requires": [
+    "9.2",
+    "9.4",
+    "10.1"
+   ]
+  },
+  "10.3": {
+   "title": "Sudoku: the Question and the Task",
+   "deck": "10_world_models",
+   "anchor": "3-sudoku",
+   "file": "10_world_models/03_sudoku_task.qmd",
+   "requires": [
+    "10.2"
+   ]
+  },
+  "10.4": {
+   "title": "The Model",
+   "deck": "10_world_models",
+   "anchor": "4-model",
+   "file": "10_world_models/04_model.qmd",
+   "requires": [
+    "1",
+    "10.3"
+   ]
+  },
+  "10.5": {
+   "title": "Probing for a World Model",
+   "deck": "10_world_models",
+   "anchor": "5-probing",
+   "file": "10_world_models/05_probing_world_model.qmd",
+   "requires": [
+    "9.2",
+    "10.3"
+   ]
+  },
+  "10.6": {
+   "title": "Causal Patching",
+   "deck": "10_world_models",
+   "anchor": "6-patching",
+   "file": "10_world_models/06_causal_patching.qmd",
+   "requires": [
+    "9.4",
+    "10.5"
+   ]
+  },
+  "10.7": {
+   "title": "Attention Heads as Constraint Checkers",
+   "deck": "10_world_models",
+   "anchor": "7-attention",
+   "file": "10_world_models/07_attention_heads.qmd",
+   "requires": [
+    "1",
+    "9.3",
+    "10.4"
+   ]
+  },
+  "10.8": {
+   "title": "The Decision Layer",
+   "deck": "10_world_models",
+   "anchor": "8-decision",
+   "file": "10_world_models/08_decision_layer.qmd",
+   "requires": [
+    "9.1",
+    "10.4"
+   ]
+  },
+  "10.9": {
+   "title": "Belief States and Their Geometry",
+   "deck": "10_world_models",
+   "anchor": "9-beliefs",
+   "file": "10_world_models/09_belief_states.qmd",
+   "requires": [
+    "9.2",
+    "10.1"
+   ]
+  },
+  "11.1": {
+   "title": "Why Watermark?",
+   "deck": "11_watermarking",
+   "anchor": "1-why",
+   "file": "11_watermarking/01_why_watermark.qmd",
+   "requires": [
+    "4"
+   ]
+  },
+  "11.2": {
+   "title": "Detection Without a Watermark",
+   "deck": "11_watermarking",
+   "anchor": "2-posthoc",
+   "file": "11_watermarking/02_detection_without_watermark.qmd",
+   "requires": []
+  },
+  "11.3": {
+   "title": "The Watermarking Framework",
+   "deck": "11_watermarking",
+   "anchor": "3-framework",
+   "file": "11_watermarking/03_watermarking_framework.qmd",
+   "requires": [
+    "11.2"
+   ]
+  },
+  "11.4": {
+   "title": "Red/Green Lists",
+   "deck": "11_watermarking",
+   "anchor": "4-kgw",
+   "file": "11_watermarking/04_red_green_lists.qmd",
+   "requires": [
+    "6",
+    "11.3"
+   ]
+  },
+  "11.5": {
+   "title": "Distortion-Free Watermarks",
+   "deck": "11_watermarking",
+   "anchor": "5-distortion-free",
+   "file": "11_watermarking/05_distortion_free_watermarks.qmd",
+   "requires": [
+    "5",
+    "11.4"
+   ]
+  },
+  "11.6": {
+   "title": "SynthID-Text and Claude's Watermark",
+   "deck": "11_watermarking",
+   "anchor": "6-synthid",
+   "file": "11_watermarking/06_synthid_text_claudes_watermark.qmd",
+   "requires": [
+    "1",
+    "8",
+    "11.1",
+    "11.5"
+   ]
+  },
+  "11.7": {
+   "title": "Attacks",
+   "deck": "11_watermarking",
+   "anchor": "7-attacks",
+   "file": "11_watermarking/07_attacks.qmd",
+   "requires": [
+    "11.6"
+   ]
+  },
+  "11.8": {
+   "title": "Beyond Zero-Bit Text Watermarks",
+   "deck": "11_watermarking",
+   "anchor": "8-beyond",
+   "file": "11_watermarking/08_beyond_zero_bit_text.qmd",
+   "requires": [
+    "11.7"
+   ]
+  }
+ }
+}

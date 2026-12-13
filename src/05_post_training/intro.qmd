@@ -1,0 +1,83 @@
+::: notebook
+This notebook goes with the fifth lecture of the course. It runs the methods of the lecture on a **real but tiny model** (135M parameters), [`SmolLM2-135M`](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) and its instruct version, so that every method trains in minutes on a laptop.
+
+**Hardware.** NVIDIA GPU, Apple Silicon or CPU, selected automatically. **Runtime**: about 7 minutes on a laptop GPU, 25 minutes on CPU.
+:::
+
+::: lecture
+These notes follow the slides of the fifth lecture and add the explanations given in class. The lecture is organised by the kind of data available: first the methods that learn from labels (Section 2), then reinforcement learning, sorted by the kind of reward (Sections 3 to 7). Each part of the lab comes after the part of the lecture it illustrates: we fine-tune a model of 135M parameters with supervised fine-tuning, DPO, GRPO, on-policy self-distillation and LoRA, train a reward model on its hidden states, and fit an arena leaderboard. The code and its results are shown in full; the notebook contains the same code, ready to run.
+
+Eleven interview questions, of the kind asked for machine learning engineer and research positions, are spread over the lecture. They are framed in orange, and each is followed by a detailed answer and discussion, folded so that you can think about the question first.
+:::
+
+::: slides
+# Outline
+<!-- type: content -->
+
+:::: {.columns}
+::: {.column width="50%"}
+0. Lifecycle of a language model
+1. What is alignment?
+2. Learning from labels
+3. Reinforcement learning for LLMs
+4. Rewards learned from preferences
+:::
+::: {.column width="50%"}
+5. Verifiable rewards
+6. Beyond verifiable rewards
+7. Dense rewards from a teacher
+8. Parameter-efficient fine-tuning
+9. Evaluating post-trained models
+:::
+::::
+:::
+
+```{python}
+#| eval: true
+#| code-fold: true
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+import matplotlib.pyplot as plt
+import numpy as np
+
+import copy
+import random
+import re
+import time
+import pandas as pd
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from datasets import Dataset
+```
+
+# Prerequisite: KL divergence
+<!-- type: content -->
+
+For two probability distributions $P$ and $Q$ over the same space:
+$$\mathrm{KL}(P \| Q) = \mathbb{E}_{x \sim P}\!\left[\log \frac{P(x)}{Q(x)}\right] = \sum_x P(x) \log \frac{P(x)}{Q(x)}$$
+
+- $\log \frac{P(x)}{Q(x)}$ compares how likely $x$ is under $P$ and under $Q$; the KL averages it over samples of $P$.
+- It is large when $Q$ gives a low probability to what $P$ often produces.
+- Non-negative: $\mathrm{KL}(P \| Q) \geq 0$, with equality if and only if $P = Q$.
+- Asymmetric: $\mathrm{KL}(P \| Q) \neq \mathrm{KL}(Q \| P)$ in general.
+
+::: lecture
+The KL divergence will appear throughout the lecture, in the loss of supervised fine-tuning, in the objective of reinforcement learning and in distillation. In information theory, it is the number of extra nats (or bits, with the logarithm in base 2) needed to encode samples of $P$ with a code designed for $Q$ instead of a code designed for $P$: $\mathrm{KL}(P \| Q) = H(P, Q) - H(P)$, the cross-entropy minus the entropy. Non-negativity follows from Jensen's inequality applied to the concave logarithm. The KL is not a distance: it is not symmetric and does not satisfy the triangle inequality.
+:::
+
+## KL divergence: examples
+<!-- type: example -->
+
+The two distributions play different roles: $P$ is the **reference**, $Q$ is the **model** being learned. Next token after *"My favourite city is"*:
+
+![](figs/kl_examples.svg){fig-align="center"}
+
+. . .
+
+> $\mathrm{KL}(P \| Q)$ is small when $Q$ is close to $P$, and infinite as soon as $Q$ never produces an answer that $P$ produces.
+
+::: lecture
+The values use the natural logarithm: from left to right, $0.5 \log \frac{0.5}{0.6} + 0.5 \log \frac{0.5}{0.4} \approx 0.02$, then $0.5 \log \frac{0.5}{0.9} + 0.5 \log \frac{0.5}{0.1} \approx 0.51$, then $+\infty$, since the term of Lyon is $0.5 \log \frac{0.5}{0}$. Most of the divergence comes from Lyon, the answer that the model underestimates: in this direction, the KL forces the model to cover every answer of the reference.
+
+The roles can also be swapped, and both directions appear in this lecture. In SFT (Section 2), the cross-entropy minimises the KL from the data to the model, since $H(p_{\text{data}}, p_\theta) = H(p_{\text{data}}) + \mathrm{KL}(p_{\text{data}} \,\|\, p_\theta)$ and the entropy of the data does not depend on $\theta$. This KL heavily penalises a model that gives a low probability to an answer of the data: it is *mode-covering*. In RL (Section 3), the KL goes from the policy to the reference, and the expectation is taken over the answers of the policy: the policy may drop most of the answers of the reference and keep a few, but it is penalised for producing answers that the reference finds very unlikely. This direction is *mode-seeking*. The difference explains why RL lowers the entropy of the model (Section 5), and it returns in Section 7, where a student can be distilled in either direction.
+:::

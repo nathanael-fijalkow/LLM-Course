@@ -1,0 +1,12 @@
+::: lecture
+Are opinions are my own. The question is what it takes to be a researcher or a developer when a language model can write the code and the proofs.
+:::
+
+::: slides
+# Outline
+<!-- type: content -->
+
+1. What has changed
+2. Working with something faster than you
+3. The same core skills
+:::

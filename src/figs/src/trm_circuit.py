@@ -1,6 +1,6 @@
 """Draw src/figs/trm_circuit.svg: the Tiny Recursive Model (Jolicoeur-Martineau, 2025) as a circuit.
 
-Drawn like hrm_circuit.svg. One network f does both updates. The question x enters the update of the latent
+One network f does both updates. The question x enters the update of the latent
 scratchpad, z <- f(x + y + z), repeated n times per cycle; then the answer is updated from the scratchpad,
 y <- f(y + z), once per cycle, and sent back. After T cycles, the output head reads y.
 """

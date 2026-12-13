@@ -704,6 +704,9 @@ box-sizing: border-box;
 color: #cb4b16;
 border-left-color: #cb4b16;
 }
+
+.reveal .slides .requires p { font-size: 0.55em; color: #93a1a1; margin-top: 0.6em; }
+.reveal .slides .requires a { color: #93a1a1; text-decoration: underline; text-decoration-color: #586e75; }
 </style>
   
   <script>
@@ -1395,8 +1398,11 @@ display:block!important;
 </div>
 </section></section>
 <section>
-<section id="lifecycle-of-a-language-model" class="title-slide slide level1 center">
+<section id="0-lifecycle" class="title-slide slide level1 center">
 <h1>0. Lifecycle of a Language Model</h1>
+<div class="requires">
+<p><strong>Section 5.0</strong> · builds on <a href="01_transformers_101.html">Part 1: Transformers 101</a>, <a href="03_tokenization.html">Part 3: Tokenization</a>, <a href="04_pretraining.html">Part 4: Pre-training</a></p>
+</div>
 <!-- type: content -->
 <p>Three phases:</p>
 <table class="caption-top">
@@ -1541,8 +1547,11 @@ display:block!important;
 }</style></aside>
 </section></section>
 <section>
-<section id="what-is-alignment" class="title-slide slide level1 center">
+<section id="1-alignment" class="title-slide slide level1 center">
 <h1>1. What is Alignment?</h1>
+<div class="requires">
+<p><strong>Section 5.1</strong> · no prerequisite in the course</p>
+</div>
 <!-- type: content -->
 <p>A <strong>base model</strong> completes text, it cannot solve tasks. If we ask <em>“What is the capital of France?”</em>, it might reply:</p>
 <blockquote>
@@ -1618,7 +1627,7 @@ display:block!important;
 <section id="applying-a-chat-template-in-code" class="slide level2">
 <h2>Applying a chat template in code</h2>
 <!-- type: content -->
-<div id="b29ece3a" class="cell" data-execution_count="2">
+<div id="b9feef93" class="cell" data-execution_count="2">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb2"><pre class="sourceCode numberSource python number-lines code-with-copy"><code class="sourceCode python"><span id="cb2-1"><a href></a>tokenizer <span class="op">=</span> AutoTokenizer.from_pretrained(<span class="st">&quot;HuggingFaceTB/SmolLM2-135M-Instruct&quot;</span>)</span>
 <span id="cb2-2"><a href></a></span>
 <span id="cb2-3"><a href></a>messages <span class="op">=</span> [</span>
@@ -1650,8 +1659,11 @@ What is the capital of France?&lt;|im_end|&gt;
 <p>What are the likely causes? How do you fix this?</p>
 </section></section>
 <section>
-<section id="learning-from-labels" class="title-slide slide level1 center">
+<section id="2-labels" class="title-slide slide level1 center">
 <h1>2. Learning from Labels</h1>
+<div class="requires">
+<p><strong>Section 5.2</strong> · builds on <a href="#//1-alignment">5.1 What is Alignment?</a></p>
+</div>
 <!-- type: content -->
 <p>The method depends on the kind of label:</p>
 <table class="caption-top">
@@ -1768,7 +1780,7 @@ display:block!important;
 <section id="loss-masking" class="slide level2">
 <h2>Loss masking</h2>
 <!-- type: content -->
-<div id="9ea4be2f" class="cell" data-execution_count="7">
+<div id="4875c735" class="cell" data-execution_count="7">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb4"><pre class="sourceCode numberSource python number-lines code-with-copy"><code class="sourceCode python"><span id="cb4-1"><a href></a>tokenizer <span class="op">=</span> AutoTokenizer.from_pretrained(<span class="st">&quot;gpt2&quot;</span>)</span>
 <span id="cb4-2"><a href></a>tokenizer.pad_token <span class="op">=</span> tokenizer.eos_token</span>
 <span id="cb4-3"><a href></a></span>
@@ -1932,8 +1944,11 @@ display:block!important;
 </div>
 </section></section>
 <section>
-<section id="reinforcement-learning-for-llms" class="title-slide slide level1 center">
+<section id="3-rl" class="title-slide slide level1 center">
 <h1>3. Reinforcement Learning for LLMs</h1>
+<div class="requires">
+<p><strong>Section 5.3</strong> · builds on <a href="#//2-labels">5.2 Learning from Labels</a></p>
+</div>
 <!-- type: content -->
 <p>With labels, we tell the model <strong>what to write</strong>. With a reward, we tell it <strong>how good</strong> its answer was.</p>
 <table class="caption-top">
@@ -2415,8 +2430,11 @@ display:block!important;
 }</style></aside>
 </section></section>
 <section>
-<section id="rewards-learned-from-preferences" class="title-slide slide level1 center scrollable">
+<section id="4-preferences" class="title-slide slide level1 center scrollable">
 <h1>4. Rewards Learned from Preferences</h1>
+<div class="requires">
+<p><strong>Section 5.4</strong> · builds on <a href="#//3-rl">5.3 Reinforcement Learning for LLMs</a></p>
+</div>
 <!-- type: content -->
 <p>RLHF, the recipe of InstructGPT (<a href="https://www.alphaxiv.org/abs/2203.02155">Ouyang et al., 2022</a>) and ChatGPT:</p>
 <ol type="1">
@@ -2515,7 +2533,7 @@ display:block!important;
 <section id="reward-model-code" class="slide level2">
 <h2>Reward model code</h2>
 <!-- type: content -->
-<div id="dddd53c4" class="cell" data-execution_count="13">
+<div id="153d5c40" class="cell" data-execution_count="13">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb7"><pre class="sourceCode numberSource python number-lines code-with-copy"><code class="sourceCode python"><span id="cb7-1"><a href></a><span class="kw">class</span> SimpleRewardModel(nn.Module):</span>
 <span id="cb7-2"><a href></a>    <span class="kw">def</span> <span class="fu">__init__</span>(<span class="va">self</span>, input_dim):</span>
 <span id="cb7-3"><a href></a>        <span class="bu">super</span>().<span class="fu">__init__</span>()</span>
@@ -2749,7 +2767,7 @@ display:block!important;
 <section id="the-dpo-loss-in-code" class="slide level2">
 <h2>The DPO loss in code</h2>
 <!-- type: example -->
-<div id="a81b3908" class="cell" data-execution_count="16">
+<div id="744959e6" class="cell" data-execution_count="16">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb9"><pre class="sourceCode numberSource python number-lines code-with-copy"><code class="sourceCode python"><span id="cb9-1"><a href></a><span class="kw">def</span> dpo_loss(logp_w, logp_l, ref_logp_w, ref_logp_l, beta<span class="op">=</span><span class="fl">0.1</span>):</span>
 <span id="cb9-2"><a href></a>    <span class="co"># log-probabilities of the full chosen (w) and rejected (l) responses</span></span>
 <span id="cb9-3"><a href></a>    margin <span class="op">=</span> (logp_w <span class="op">-</span> ref_logp_w) <span class="op">-</span> (logp_l <span class="op">-</span> ref_logp_l)</span>
@@ -2919,8 +2937,11 @@ display:block!important;
 </div>
 </section></section>
 <section>
-<section id="verifiable-rewards" class="title-slide slide level1 center">
+<section id="5-verifiable" class="title-slide slide level1 center">
 <h1>5. Verifiable Rewards</h1>
+<div class="requires">
+<p><strong>Section 5.5</strong> · builds on <a href="#//3-rl">5.3 Reinforcement Learning for LLMs</a></p>
+</div>
 <!-- type: content -->
 <p>For some tasks, a program can check the answer: math with a known result, code with unit tests, logic puzzles.</p>
 <blockquote>
@@ -3275,8 +3296,11 @@ display:block!important;
 </ol>
 </section></section>
 <section>
-<section id="beyond-verifiable-rewards" class="title-slide slide level1 center">
+<section id="6-beyond-verifiable" class="title-slide slide level1 center">
 <h1>6. Beyond Verifiable Rewards</h1>
+<div class="requires">
+<p><strong>Section 5.6</strong> · builds on <a href="#//5-verifiable">5.5 Verifiable Rewards</a></p>
+</div>
 <!-- type: content -->
 <p>A verifier gives a reliable reward, but:</p>
 <ul>
@@ -3484,8 +3508,11 @@ display:block!important;
 </div>
 </section></section>
 <section>
-<section id="dense-rewards-from-a-teacher" class="title-slide slide level1 center">
+<section id="7-dense-rewards" class="title-slide slide level1 center">
 <h1>7. Dense Rewards from a Teacher</h1>
+<div class="requires">
+<p><strong>Section 5.7</strong> · builds on <a href="#//5-verifiable">5.5 Verifiable Rewards</a></p>
+</div>
 <!-- type: content -->
 <table class="caption-top">
 <colgroup>
@@ -3665,8 +3692,11 @@ display:block!important;
 <p>Compare the two. When does each one fail?</p>
 </section></section>
 <section>
-<section id="parameter-efficient-fine-tuning-lora" class="title-slide slide level1 center">
+<section id="8-lora" class="title-slide slide level1 center">
 <h1>8. Parameter-Efficient Fine-Tuning (LoRA)</h1>
+<div class="requires">
+<p><strong>Section 5.8</strong> · builds on <a href="01_transformers_101.html">Part 1: Transformers 101</a>, <a href="#//5-verifiable">5.5 Verifiable Rewards</a></p>
+</div>
 <!-- type: content -->
 <p>Full fine-tuning updates <strong>all</strong> parameters. For a 70B model:</p>
 <ul>
@@ -3742,7 +3772,7 @@ display:block!important;
 <span id="cb11-15"><a href></a>        <span class="co">&quot;&quot;&quot;Fold LoRA into original weights (zero inference overhead).&quot;&quot;&quot;</span></span>
 <span id="cb11-16"><a href></a>        <span class="va">self</span>.original.weight.data <span class="op">+=</span> <span class="va">self</span>.scaling <span class="op">*</span> (<span class="va">self</span>.lora_B <span class="op">@</span> <span class="va">self</span>.lora_A)</span>
 <span id="cb11-17"><a href></a>        <span class="cf">return</span> <span class="va">self</span>.original</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
-<div id="a52bfcb3" class="cell" data-class-source="hide-on-slides" data-execution_count="30">
+<div id="f4be5dcd" class="cell" data-class-source="hide-on-slides" data-execution_count="30">
 <div class="cell-output cell-output-stdout">
 <pre><code>rank=  4:   32,768 trainable /   16,777,216 total (0.20%)
 rank=  8:   65,536 trainable /   16,777,216 total (0.39%)
@@ -3756,7 +3786,7 @@ rank= 64:  524,288 trainable /   16,777,216 total (3.12%)</code></pre>
 <h2>Which matrices to apply LoRA to</h2>
 <!-- type: content -->
 <p>In a transformer, LoRA is typically applied to the <strong>attention projection matrices</strong> (<span class="math inline">W_Q, W_K, W_V, W_O</span>) and sometimes the MLP layers.</p>
-<div id="987acf64" class="cell" data-execution_count="31">
+<div id="02a87478" class="cell" data-execution_count="31">
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb13"><pre class="sourceCode numberSource python number-lines code-with-copy"><code class="sourceCode python"><span id="cb13-1"><a href></a><span class="im">from</span> peft <span class="im">import</span> LoraConfig, get_peft_model</span>
 <span id="cb13-2"><a href></a><span class="im">from</span> transformers <span class="im">import</span> AutoModelForCausalLM</span>
 <span id="cb13-3"><a href></a></span>
@@ -3774,7 +3804,7 @@ rank= 64:  524,288 trainable /   16,777,216 total (3.12%)</code></pre>
 <span id="cb13-15"><a href></a>model.print_trainable_parameters()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-display">
 <script type="application/vnd.jupyter.widget-view+json">
-{"model_id":"222ef6db652f44488e8d424e11e0043f","version_major":2,"version_minor":0,"quarto_mimetype":"application/vnd.jupyter.widget-view+json"}
+{"model_id":"df026a8ee79f47fb9b7655ae2b20de5f","version_major":2,"version_minor":0,"quarto_mimetype":"application/vnd.jupyter.widget-view+json"}
 </script>
 </div>
 <div class="cell-output cell-output-stdout">
@@ -3910,8 +3940,11 @@ display:block!important;
 </div>
 </section></section>
 <section>
-<section id="evaluating-post-trained-models" class="title-slide slide level1 center">
+<section id="9-evaluation" class="title-slide slide level1 center">
 <h1>9. Evaluating Post-Trained Models</h1>
+<div class="requires">
+<p><strong>Section 5.9</strong> · builds on <a href="#//4-preferences">5.4 Rewards Learned from Preferences</a></p>
+</div>
 <!-- type: content -->
 <p>How do we know that an assistant got better?</p>
 <ul>
@@ -5186,7 +5219,7 @@ window.QuartoSupport = function () {
       });
     </script>
     <script type="application/vnd.jupyter.widget-state+json">
-    {"state":{"03939afe1e3644b699c3fbf599bb5b00":{"model_module":"@jupyter-widgets/base","model_module_version":"2.0.0","model_name":"LayoutModel","state":{"_model_module":"@jupyter-widgets/base","_model_module_version":"2.0.0","_model_name":"LayoutModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"LayoutView","align_content":null,"align_items":null,"align_self":null,"border_bottom":null,"border_left":null,"border_right":null,"border_top":null,"bottom":null,"display":null,"flex":null,"flex_flow":null,"grid_area":null,"grid_auto_columns":null,"grid_auto_flow":null,"grid_auto_rows":null,"grid_column":null,"grid_gap":null,"grid_row":null,"grid_template_areas":null,"grid_template_columns":null,"grid_template_rows":null,"height":null,"justify_content":null,"justify_items":null,"left":null,"margin":null,"max_height":null,"max_width":null,"min_height":null,"min_width":null,"object_fit":null,"object_position":null,"order":null,"overflow":null,"padding":null,"right":null,"top":null,"visibility":null,"width":null}},"222ef6db652f44488e8d424e11e0043f":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"HBoxModel","state":{"_dom_classes":[],"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"HBoxModel","_view_count":null,"_view_module":"@jupyter-widgets/controls","_view_module_version":"2.0.0","_view_name":"HBoxView","box_style":"","children":["IPY_MODEL_608eca76b0f4432a82355634d7e5f9c1","IPY_MODEL_336bb01f05fb4ff8be341417cfc35538","IPY_MODEL_9df4c653f3524548b1da9d4312942f9c"],"layout":"IPY_MODEL_d2ce7431a6c14fe98a173b835b91c87f","tabbable":null,"tooltip":null}},"336bb01f05fb4ff8be341417cfc35538":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"FloatProgressModel","state":{"_dom_classes":[],"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"FloatProgressModel","_view_count":null,"_view_module":"@jupyter-widgets/controls","_view_module_version":"2.0.0","_view_name":"ProgressView","bar_style":"success","description":"","description_allow_html":false,"layout":"IPY_MODEL_4d5a58f720e5438184cfb7d94bbd38f9","max":272,"min":0,"orientation":"horizontal","style":"IPY_MODEL_6b8cab9b776a46f9809582737c218626","tabbable":null,"tooltip":null,"value":272}},"4d5a58f720e5438184cfb7d94bbd38f9":{"model_module":"@jupyter-widgets/base","model_module_version":"2.0.0","model_name":"LayoutModel","state":{"_model_module":"@jupyter-widgets/base","_model_module_version":"2.0.0","_model_name":"LayoutModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"LayoutView","align_content":null,"align_items":null,"align_self":null,"border_bottom":null,"border_left":null,"border_right":null,"border_top":null,"bottom":null,"display":null,"flex":null,"flex_flow":null,"grid_area":null,"grid_auto_columns":null,"grid_auto_flow":null,"grid_auto_rows":null,"grid_column":null,"grid_gap":null,"grid_row":null,"grid_template_areas":null,"grid_template_columns":null,"grid_template_rows":null,"height":null,"justify_content":null,"justify_items":null,"left":null,"margin":null,"max_height":null,"max_width":null,"min_height":null,"min_width":null,"object_fit":null,"object_position":null,"order":null,"overflow":null,"padding":null,"right":null,"top":null,"visibility":null,"width":null}},"608eca76b0f4432a82355634d7e5f9c1":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"HTMLModel","state":{"_dom_classes":[],"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"HTMLModel","_view_count":null,"_view_module":"@jupyter-widgets/controls","_view_module_version":"2.0.0","_view_name":"HTMLView","description":"","description_allow_html":false,"layout":"IPY_MODEL_03939afe1e3644b699c3fbf599bb5b00","placeholder":"​","style":"IPY_MODEL_fea9f423d10742fe896eec1e045a15c1","tabbable":null,"tooltip":null,"value":"Loading weights: 100%"}},"6b8cab9b776a46f9809582737c218626":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"ProgressStyleModel","state":{"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"ProgressStyleModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"StyleView","bar_color":null,"description_width":""}},"6f629674d217462f840669f86a980219":{"model_module":"@jupyter-widgets/base","model_module_version":"2.0.0","model_name":"LayoutModel","state":{"_model_module":"@jupyter-widgets/base","_model_module_version":"2.0.0","_model_name":"LayoutModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"LayoutView","align_content":null,"align_items":null,"align_self":null,"border_bottom":null,"border_left":null,"border_right":null,"border_top":null,"bottom":null,"display":null,"flex":null,"flex_flow":null,"grid_area":null,"grid_auto_columns":null,"grid_auto_flow":null,"grid_auto_rows":null,"grid_column":null,"grid_gap":null,"grid_row":null,"grid_template_areas":null,"grid_template_columns":null,"grid_template_rows":null,"height":null,"justify_content":null,"justify_items":null,"left":null,"margin":null,"max_height":null,"max_width":null,"min_height":null,"min_width":null,"object_fit":null,"object_position":null,"order":null,"overflow":null,"padding":null,"right":null,"top":null,"visibility":null,"width":null}},"9df4c653f3524548b1da9d4312942f9c":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"HTMLModel","state":{"_dom_classes":[],"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"HTMLModel","_view_count":null,"_view_module":"@jupyter-widgets/controls","_view_module_version":"2.0.0","_view_name":"HTMLView","description":"","description_allow_html":false,"layout":"IPY_MODEL_6f629674d217462f840669f86a980219","placeholder":"​","style":"IPY_MODEL_dc43fb6186f84f308ade50f9f0798daa","tabbable":null,"tooltip":null,"value":" 272/272 [00:00&lt;00:00, 3527.47it/s]"}},"d2ce7431a6c14fe98a173b835b91c87f":{"model_module":"@jupyter-widgets/base","model_module_version":"2.0.0","model_name":"LayoutModel","state":{"_model_module":"@jupyter-widgets/base","_model_module_version":"2.0.0","_model_name":"LayoutModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"LayoutView","align_content":null,"align_items":null,"align_self":null,"border_bottom":null,"border_left":null,"border_right":null,"border_top":null,"bottom":null,"display":null,"flex":null,"flex_flow":null,"grid_area":null,"grid_auto_columns":null,"grid_auto_flow":null,"grid_auto_rows":null,"grid_column":null,"grid_gap":null,"grid_row":null,"grid_template_areas":null,"grid_template_columns":null,"grid_template_rows":null,"height":null,"justify_content":null,"justify_items":null,"left":null,"margin":null,"max_height":null,"max_width":null,"min_height":null,"min_width":null,"object_fit":null,"object_position":null,"order":null,"overflow":null,"padding":null,"right":null,"top":null,"visibility":null,"width":null}},"dc43fb6186f84f308ade50f9f0798daa":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"HTMLStyleModel","state":{"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"HTMLStyleModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"StyleView","background":null,"description_width":"","font_size":null,"text_color":null}},"fea9f423d10742fe896eec1e045a15c1":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"HTMLStyleModel","state":{"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"HTMLStyleModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"StyleView","background":null,"description_width":"","font_size":null,"text_color":null}}},"version_major":2,"version_minor":0}
+    {"state":{"0c63f8b79ecf4dc9a235407129e5070d":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"HTMLModel","state":{"_dom_classes":[],"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"HTMLModel","_view_count":null,"_view_module":"@jupyter-widgets/controls","_view_module_version":"2.0.0","_view_name":"HTMLView","description":"","description_allow_html":false,"layout":"IPY_MODEL_752420bb6d6c413cb46c9ac879b3e545","placeholder":"​","style":"IPY_MODEL_cfb5ce647c0f47bab138921fff576e6c","tabbable":null,"tooltip":null,"value":"Loading weights: 100%"}},"106af6cf7ddb45ecb744bbb886047f6f":{"model_module":"@jupyter-widgets/base","model_module_version":"2.0.0","model_name":"LayoutModel","state":{"_model_module":"@jupyter-widgets/base","_model_module_version":"2.0.0","_model_name":"LayoutModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"LayoutView","align_content":null,"align_items":null,"align_self":null,"border_bottom":null,"border_left":null,"border_right":null,"border_top":null,"bottom":null,"display":null,"flex":null,"flex_flow":null,"grid_area":null,"grid_auto_columns":null,"grid_auto_flow":null,"grid_auto_rows":null,"grid_column":null,"grid_gap":null,"grid_row":null,"grid_template_areas":null,"grid_template_columns":null,"grid_template_rows":null,"height":null,"justify_content":null,"justify_items":null,"left":null,"margin":null,"max_height":null,"max_width":null,"min_height":null,"min_width":null,"object_fit":null,"object_position":null,"order":null,"overflow":null,"padding":null,"right":null,"top":null,"visibility":null,"width":null}},"385b9230d1c745c0bb5baa7900fa8296":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"HTMLStyleModel","state":{"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"HTMLStyleModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"StyleView","background":null,"description_width":"","font_size":null,"text_color":null}},"3b84b19ac13e48b691bcd1b0b03612e8":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"HTMLModel","state":{"_dom_classes":[],"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"HTMLModel","_view_count":null,"_view_module":"@jupyter-widgets/controls","_view_module_version":"2.0.0","_view_name":"HTMLView","description":"","description_allow_html":false,"layout":"IPY_MODEL_106af6cf7ddb45ecb744bbb886047f6f","placeholder":"​","style":"IPY_MODEL_385b9230d1c745c0bb5baa7900fa8296","tabbable":null,"tooltip":null,"value":" 272/272 [00:00&lt;00:00, 15735.44it/s]"}},"69cc4f92ac154a339312e01d55d81f96":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"ProgressStyleModel","state":{"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"ProgressStyleModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"StyleView","bar_color":null,"description_width":""}},"752420bb6d6c413cb46c9ac879b3e545":{"model_module":"@jupyter-widgets/base","model_module_version":"2.0.0","model_name":"LayoutModel","state":{"_model_module":"@jupyter-widgets/base","_model_module_version":"2.0.0","_model_name":"LayoutModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"LayoutView","align_content":null,"align_items":null,"align_self":null,"border_bottom":null,"border_left":null,"border_right":null,"border_top":null,"bottom":null,"display":null,"flex":null,"flex_flow":null,"grid_area":null,"grid_auto_columns":null,"grid_auto_flow":null,"grid_auto_rows":null,"grid_column":null,"grid_gap":null,"grid_row":null,"grid_template_areas":null,"grid_template_columns":null,"grid_template_rows":null,"height":null,"justify_content":null,"justify_items":null,"left":null,"margin":null,"max_height":null,"max_width":null,"min_height":null,"min_width":null,"object_fit":null,"object_position":null,"order":null,"overflow":null,"padding":null,"right":null,"top":null,"visibility":null,"width":null}},"7b18de9bcbe843b4a8fb9b407c6cb176":{"model_module":"@jupyter-widgets/base","model_module_version":"2.0.0","model_name":"LayoutModel","state":{"_model_module":"@jupyter-widgets/base","_model_module_version":"2.0.0","_model_name":"LayoutModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"LayoutView","align_content":null,"align_items":null,"align_self":null,"border_bottom":null,"border_left":null,"border_right":null,"border_top":null,"bottom":null,"display":null,"flex":null,"flex_flow":null,"grid_area":null,"grid_auto_columns":null,"grid_auto_flow":null,"grid_auto_rows":null,"grid_column":null,"grid_gap":null,"grid_row":null,"grid_template_areas":null,"grid_template_columns":null,"grid_template_rows":null,"height":null,"justify_content":null,"justify_items":null,"left":null,"margin":null,"max_height":null,"max_width":null,"min_height":null,"min_width":null,"object_fit":null,"object_position":null,"order":null,"overflow":null,"padding":null,"right":null,"top":null,"visibility":null,"width":null}},"b10d5652ed0a40588a1c85f62f4293f2":{"model_module":"@jupyter-widgets/base","model_module_version":"2.0.0","model_name":"LayoutModel","state":{"_model_module":"@jupyter-widgets/base","_model_module_version":"2.0.0","_model_name":"LayoutModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"LayoutView","align_content":null,"align_items":null,"align_self":null,"border_bottom":null,"border_left":null,"border_right":null,"border_top":null,"bottom":null,"display":null,"flex":null,"flex_flow":null,"grid_area":null,"grid_auto_columns":null,"grid_auto_flow":null,"grid_auto_rows":null,"grid_column":null,"grid_gap":null,"grid_row":null,"grid_template_areas":null,"grid_template_columns":null,"grid_template_rows":null,"height":null,"justify_content":null,"justify_items":null,"left":null,"margin":null,"max_height":null,"max_width":null,"min_height":null,"min_width":null,"object_fit":null,"object_position":null,"order":null,"overflow":null,"padding":null,"right":null,"top":null,"visibility":null,"width":null}},"bd2089743a20444e8075f964d40b6e9b":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"FloatProgressModel","state":{"_dom_classes":[],"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"FloatProgressModel","_view_count":null,"_view_module":"@jupyter-widgets/controls","_view_module_version":"2.0.0","_view_name":"ProgressView","bar_style":"success","description":"","description_allow_html":false,"layout":"IPY_MODEL_7b18de9bcbe843b4a8fb9b407c6cb176","max":272,"min":0,"orientation":"horizontal","style":"IPY_MODEL_69cc4f92ac154a339312e01d55d81f96","tabbable":null,"tooltip":null,"value":272}},"cfb5ce647c0f47bab138921fff576e6c":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"HTMLStyleModel","state":{"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"HTMLStyleModel","_view_count":null,"_view_module":"@jupyter-widgets/base","_view_module_version":"2.0.0","_view_name":"StyleView","background":null,"description_width":"","font_size":null,"text_color":null}},"df026a8ee79f47fb9b7655ae2b20de5f":{"model_module":"@jupyter-widgets/controls","model_module_version":"2.0.0","model_name":"HBoxModel","state":{"_dom_classes":[],"_model_module":"@jupyter-widgets/controls","_model_module_version":"2.0.0","_model_name":"HBoxModel","_view_count":null,"_view_module":"@jupyter-widgets/controls","_view_module_version":"2.0.0","_view_name":"HBoxView","box_style":"","children":["IPY_MODEL_0c63f8b79ecf4dc9a235407129e5070d","IPY_MODEL_bd2089743a20444e8075f964d40b6e9b","IPY_MODEL_3b84b19ac13e48b691bcd1b0b03612e8"],"layout":"IPY_MODEL_b10d5652ed0a40588a1c85f62f4293f2","tabbable":null,"tooltip":null}}},"version_major":2,"version_minor":0}
     </script>
     <script id="quarto-html-after-body" type="application/javascript">
       window.document.addEventListener("DOMContentLoaded", function (event) {

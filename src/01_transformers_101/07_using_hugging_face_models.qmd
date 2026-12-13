@@ -1,0 +1,191 @@
+# 7. Using Hugging Face Models {#7-hugging-face requires="1.6"}
+<!-- type: content -->
+
+::: slides
+<img class="nostretch" src="figs/huggingface_logo-noborder.svg" alt="Hugging Face logo" style="float: right; width: 150px; margin: 0 0 10px 30px;">
+:::
+
+**Hugging Face** hosts thousands of pre-trained models behind a uniform API, usable in three ways:
+
+1. **Inference Providers**: a serverless API, run by Hugging Face and partner providers
+2. **Inference Endpoints**: a dedicated deployment, managed on AWS, Azure or GCP
+3. **Locally**: download the weights and run them with `transformers`
+
+::: lecture
+Inference Providers is the successor of the former serverless Inference API: one client and one token give access to many models, served by Hugging Face itself (HF-Inference) or by partner providers, and paid per request. Inference Endpoints rent dedicated hardware, billed by the hour, for production. Running locally is free, but limited by the memory of the machine (next slides). The `transformers` library gives the same interface to all these models: a tokenizer, loaded with `AutoTokenizer`, turns text into token IDs, and a model, loaded with `AutoModelForCausalLM` for language models, turns token IDs into logits. Models are downloaded from the Hub on first use and cached locally. The last slides use GPT-2 again, the model of Section 0.
+:::
+
+## The Hugging Face ecosystem {.smaller}
+<!-- type: content -->
+
+| Library | What it does |
+|---|---|
+| `huggingface_hub` | download from and upload to the Hub, hosted inference |
+| `transformers` | model architectures and pretrained weights |
+| `tokenizers` | fast tokenizers (in Rust), and training new ones |
+| `datasets` | load, process and stream datasets |
+| `accelerate` | the same code on CPU, GPUs, mixed precision |
+| `peft` | parameter-efficient fine-tuning (LoRA) |
+| `trl` | post-training: SFT, reward models, DPO, GRPO |
+| `sentence-transformers` | embedding models for semantic search |
+
+## Choosing a model on the Hub
+<!-- type: content -->
+
+The **model card** (the README) answers the main questions:
+
+- **Size**: parameters, hence memory (next slide)
+- **Base or instruct**: continues a text, or answers with a **chat template** (Part 5)
+- **Licence**: Apache 2.0, MIT, or custom terms (Llama, Gemma)
+- **Files**: `config.json`, the tokenizer, the weights in `safetensors`
+- **Data and evaluation**: what it saw, how it was tested
+
+::: lecture
+The size decides where the model can run: the next slide turns a number of parameters into gigabytes. Most families are released in two versions, a base model trained only to predict the next token, and an instruct (or chat) model post-trained to follow instructions (Part 5); the instruct version expects its inputs formatted with its own chat template, which is stored with the tokenizer. Licences vary more than one might expect: Mistral 7B and most Qwen models are under Apache 2.0, while Llama and Gemma come with their own terms. The `safetensors` format stores the weights as raw tensors, which loads fast and, unlike the older pickle files of PyTorch, cannot execute code when it is loaded. Model cards are written by the authors, so their claims on evaluation are worth checking against independent leaderboards.
+:::
+
+## Memory requirements
+<!-- type: content -->
+
+A 3B-parameter model:
+
+* FP32: 3B × 4 B = **12 GB**
+* INT4: 3B × 0.5 B = **1.5 GB**.
+
+Storing weights with fewer bits is **quantization**: Part 4 (training precision), Part 5 (QLoRA).
+
+:::{.callout-note}
+These are just the **weights**. Add ~1.2× for inference (plus a KV cache that grows with context length), or ~4× for full fine-tuning, where Adam also stores gradients and two optimizer states per parameter.
+:::
+
+::: lecture
+The rule is simple: memory equals the number of parameters times the bytes per parameter, which is 4 in FP32, 2 in FP16 or BF16, 1 in INT8 and 0.5 in INT4. Models are usually run in BF16, and quantized formats trade a little quality for a large saving (Part 2 measures this trade-off).
+:::
+
+## The pipeline API
+<!-- type: example -->
+
+```{python}
+#| eval: true
+from transformers import pipeline
+
+generator = pipeline("text-generation", model="gpt2", device="cpu")
+print(generator("The meaning of life is", max_new_tokens=30)[0]["generated_text"])
+```
+
+## Inspecting next-token probabilities
+<!-- type: example -->
+
+Loading the model and tokenizer directly exposes the logits we built by hand.
+
+```{python}
+#| eval: true
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+tokenizer = AutoTokenizer.from_pretrained("gpt2")
+gpt2 = AutoModelForCausalLM.from_pretrained("gpt2").eval()
+inputs = tokenizer("Attention is all you", return_tensors="pt")
+with torch.no_grad():
+    next_logits = gpt2(**inputs).logits[0, -1, :]
+for idx in torch.topk(next_logits, 5).indices:
+    print(f"{tokenizer.decode([idx])!r:8} {next_logits[idx]:.2f}")
+```
+
+## Generating text
+<!-- type: example -->
+
+`generate()` wraps the sampling loop, with the same temperature / top-k knobs.
+
+```{python}
+#| eval: true
+output = gpt2.generate(
+    inputs.input_ids, max_new_tokens=40, do_sample=True, temperature=0.8, top_k=50
+)
+print(tokenizer.decode(output[0]))
+```
+
+## Loading data with `datasets`
+<!-- type: example -->
+
+The Molière corpus of the lab, tokenized for GPT-2:
+
+```{python}
+#| eval: true
+from datasets import load_dataset, disable_progress_bars
+disable_progress_bars()
+
+moliere = load_dataset("grlll/tiny-moliere",
+                       verification_mode="no_checks")["train"]
+print(moliere.num_rows, moliere["text"][:3])
+tokenized = moliere.map(lambda batch: tokenizer(batch["text"]),
+                        batched=True, remove_columns=["text"])
+print(tokenized.column_names, tokenized[2]["input_ids"])
+```
+
+::: lecture
+`load_dataset` downloads a dataset from the Hub once and caches it; the data is stored in Apache Arrow files that are memory-mapped, so a dataset larger than the RAM can still be used, and `streaming=True` reads it on the fly without downloading it. `map` applies a function to every example, here in batches, and caches the result on disk, so that running the cell again is instant. Pretraining corpora such as FineWeb (Part 4) are loaded the same way.
+:::
+
+::: {.lecture .notebook}
+# 9. Lab summary: five models side by side {#9-lab-summary}
+
+Let's summarise what each model of the lab learned.
+
+```{python}
+# Final validation loss for each model
+all_models = [
+    ("Bigram",      bigram_model, bigram_history),
+    ("MLP",         mlp_model,   mlp_history),
+    ("1-head attn", attn_model,  attn_history),
+    ("Block",       block_model, block_history),
+    ("MiniGPT",     gpt_model,   gpt_history),
+]
+
+print(f"{'Model':<18}  {'Final val loss':>14}  {'Random baseline':>15}")
+print("-" * 50)
+for name, _, h in all_models:
+    val_loss = h[-1]["val"]
+    print(f"{name:<18}  {val_loss:>14.3f}  {random_loss:>15.3f}")
+```
+
+```{python}
+# Bar chart of final validation loss
+names = [m[0] for m in all_models]
+vals  = [m[2][-1]["val"] for m in all_models]
+
+fig, ax = plt.subplots(figsize=(9, 4))
+bars = ax.bar(names, vals, color="steelblue", edgecolor="white")
+ax.axhline(random_loss, color="red", linestyle="--", label=f"Random baseline ({random_loss:.2f})")
+for bar, v in zip(bars, vals):
+    ax.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.03,
+            f"{v:.2f}", ha="center", va="bottom", fontsize=10)
+ax.set_ylabel("Validation loss (lower is better)")
+ax.set_title("Final validation loss by model")
+ax.legend()
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+# All models generate the same seed. Spot the differences!
+seed = "DORINE\nIl ne faut pas "
+print(f"Seed: {seed!r}\n")
+
+for name, model, _ in all_models:
+    print(f"{'='*60}")
+    print(f"  {name}")
+    print(f"{'='*60}")
+    print(generate_chars(model, seed, n_chars=250, temperature=0.9, top_k=20))
+    print()
+```
+
+| Model | What it adds | What it can model |
+|---|---|---|
+| Bigram | a table of next-character logits | character pairs |
+| MLP | a fixed window of embeddings | short words, local spelling |
+| One attention head | content-based weighting of the past | where to look, but little processing |
+| Transformer block | heads, MLP, residuals, LayerNorm | words, punctuation, line structure |
+| MiniGPT | stacked blocks, weight tying | the format of a play, plausible French |
+
+The experiments showed what each ingredient contributes: an MLP uses extra context poorly; the causal mask is what makes parallel training valid; several heads beat one at equal cost; residual connections make depth trainable at all; depth beats width at equal size; most of the useful context of a character model is short; sampling choices (temperature, top-k) change the text without changing the model.
+:::

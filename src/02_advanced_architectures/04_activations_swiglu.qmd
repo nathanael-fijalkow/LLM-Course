@@ -1,4 +1,4 @@
-# 4. The MLP Block {#4-swiglu requires="2.2"}
+# 4. The MLP Block {#4-swiglu .smaller requires="2.2"}
 <!-- type: content -->
 
 The MLP of a Transformer block (2017): expand each token to $4d$ features, apply an activation, project back to $d$.
