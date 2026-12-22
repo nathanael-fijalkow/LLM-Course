@@ -26,6 +26,10 @@ David's lectures come as slides in PDF. Nath's lectures come as slides, lecture 
 | 8 | December 10 | Nath | Mechanistic interpretability | [Slides](slides/09_mech_interp.html) |
 
 
+## Exercises
+
+[Programming exercises](exercises/) go with the lectures, with automatic graders. They run on a laptop CPU.
+
 ## Repository layout
 
 - `src/`: the sources. Each lecture is one Quarto file, `src/<lecture>.qmd`, which builds the slides, the lecture notes and the notebook. The folder also holds the figures (`figs/`, with the scripts that draw them in `figs/src/`), the animations of the slides (`anim/`) and the Quarto filter and styles.
