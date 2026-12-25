@@ -45,6 +45,7 @@ GPT-2 embeddings of 30 words, placed in 3D to preserve their cosine distances (M
 import plotly.graph_objects as go
 from IPython.display import HTML, display
 import numpy as np
+from inspect import signature
 from sklearn.manifold import MDS
 from sklearn.metrics.pairwise import cosine_distances
 
@@ -59,8 +60,16 @@ colors = {"days": "#268bd2", "countries": "#cb4b16", "colours": "#859900", "anim
 
 words = [w for ws in categories.values() for w in ws]
 X = E[[enc.encode(" " + w)[0] for w in words]]
-X3 = MDS(n_components=3, metric="precomputed", init="classical_mds",
-         random_state=0).fit_transform(cosine_distances(X))
+D = cosine_distances(X)
+if "init" in signature(MDS).parameters:          # scikit-learn 1.8 and later
+    mds = MDS(n_components=3, metric="precomputed", init="classical_mds", random_state=0)
+    X3 = mds.fit_transform(D)
+else:                                            # older versions (Google Colab): same start, computed here
+    J = np.eye(len(D)) - 1 / len(D)
+    values, vectors = np.linalg.eigh(-0.5 * J @ D**2 @ J)
+    start = vectors[:, -3:][:, ::-1] * np.sqrt(values[-3:][::-1])
+    mds = MDS(n_components=3, dissimilarity="precomputed", n_init=1, random_state=0)
+    X3 = mds.fit_transform(D, init=start)
 
 fg, grid = "#eee8d5", "rgba(238, 232, 213, 0.08)"
 fig = go.Figure()

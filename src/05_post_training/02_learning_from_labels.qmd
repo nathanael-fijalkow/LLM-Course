@@ -105,16 +105,16 @@ The `trl` library implements the whole pipeline on top of `transformers`:
 from datasets import load_dataset
 from trl import SFTConfig, SFTTrainer
 
-dataset = load_dataset("trl-lib/Capybara", split="train")         # conversations
+dataset = load_dataset("trl-lib/tldr", split="train")   # columns "prompt" and "completion"
 trainer = SFTTrainer(
     model="HuggingFaceTB/SmolLM2-135M",
     train_dataset=dataset,
-    args=SFTConfig(output_dir="smol-sft", assistant_only_loss=True),  # mask non-assistant tokens
+    args=SFTConfig(output_dir="smol-sft", completion_only_loss=True),  # mask the prompt
 )
 trainer.train()
 ```
 
-The chat template, the loss masking and the batching are handled for us. The companion notebook runs SFT, DPO and GRPO on a 135M model.
+The tokenization, the loss masking and the batching are handled for us. The companion notebook runs SFT, DPO and GRPO on a 135M model.
 
 ## Interview: averaging the SFT loss {.interview}
 <!-- type: interview -->
@@ -189,7 +189,7 @@ The third point is called *exposure bias*: during training, the model always pre
 ::: {.lecture .notebook}
 ## Lab: supervised fine-tuning {#lab-sft .lab}
 
-SFT trains on (prompt, response) pairs with **loss masking**: the cross-entropy loss is computed only on response tokens; the prompt is ignored.
+SFT usually trains on (prompt, response) pairs with **loss masking**: the cross-entropy loss is computed only on response tokens; the prompt is ignored. We first show which tokens are masked. To keep the code short, the training below does not mask the prompt.
 
 ### Loss masking: why it matters
 
@@ -305,7 +305,7 @@ print(sft_dataset[0]["text"])
 
 ### Fine-tuning with SFTTrainer
 
-We load the **base** (unaligned) SmolLM2-135M and fine-tune it on our dataset. The dataset is given as plain text, so the trainer computes the loss on every token, prompt included: with such short prompts this makes little difference. To mask the prompt, give the dataset as prompt-completion pairs, or as conversations with `assistant_only_loss=True` as on the slide.
+We load the **base** (unaligned) SmolLM2-135M and fine-tune it on our dataset. The dataset is given as plain text, so the trainer computes the loss on every token, prompt included: with such short prompts this makes little difference. To mask the prompt, give the dataset as prompt-completion pairs with `completion_only_loss=True`, as on the slide. For conversations, `assistant_only_loss=True` does the same, with a chat template that marks the assistant turns (`{% generation %}` tags).
 
 ```{python}
 from trl import SFTTrainer, SFTConfig
@@ -358,5 +358,10 @@ for q in ["What is the capital of France?", "What is 7 × 8?", "What is a neural
     print(f"Q: {q}")
     print(f"A: {ans}")
     print()
+
+# Free memory: the trainer keeps optimizer states
+sft_history = trainer.state.log_history     # the LoRA part compares its loss curve to this one
+del trainer
+free_memory()
 ```
 :::

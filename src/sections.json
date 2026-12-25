@@ -343,9 +343,7 @@
    "anchor": "0-lifecycle",
    "file": "05_post_training/00_lifecycle_language_model.qmd",
    "requires": [
-    "1",
-    "3",
-    "4"
+    "1"
    ]
   },
   "5.1": {

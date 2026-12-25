@@ -30,6 +30,8 @@ def check_clusters(m):
     entails = lambda a, b: a == b or (a, b) in pairs
     got = m.cluster_answers(["an animal", "a dog", "a hound", "an animal", "a cat"], entails)
     assert got == [0, 1, 1, 0, 2], f"got {got}, expected [0, 1, 1, 0, 2] (entailment must hold both ways)"
+    got = m.cluster_answers(["a dog", "an animal"], entails)        # the specific answer comes first
+    assert got == [0, 1], f"got {got}, expected [0, 1] (entailment must hold both ways)"
 
 
 def check_entropy(m):

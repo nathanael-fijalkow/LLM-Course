@@ -37,10 +37,10 @@ def check_loss(m):
 def check_zero_shot(m):
     # class 0: one long prompt and two short ones; normalizing first gives each prompt the same weight
     prompts = torch.tensor([[[10.0, 0.0], [0.0, 1.0], [0.0, 1.0]],
-                            [[1.0, 0.0], [1.0, 0.0], [1.0, 0.0]]])
-    image = torch.tensor([[1.0, 1.0], [5.0, 0.1]])
+                            [[0.6, 0.8], [0.6, 0.8], [0.6, 0.8]]])
+    image = torch.tensor([[0.0, 1.0], [1.0, 0.0]])
     got = m.zero_shot(image, prompts).tolist()
-    assert got == [0, 1], f"got {got}, expected [0, 1]: normalize each prompt before averaging"
+    assert got == [0, 1], f"got {got}, expected [0, 1]: normalize each prompt before averaging, then the average"
 
 
 def check_recall(m):

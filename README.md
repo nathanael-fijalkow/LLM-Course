@@ -41,7 +41,7 @@ Install [Quarto](https://quarto.org/docs/get-started/) and the Python environmen
 
 ```sh
 python3 render.py                  # every lecture, every output
-python3 render.py 01 06            # lectures 01 and 06
+python3 render.py 01 02            # lectures 01 and 02
 python3 render.py 01 --slides      # only the slides of lecture 01 (seconds)
 python3 render.py --stale          # the lectures whose outputs are older than their source
 python3 render.py --list           # the lectures and their outputs

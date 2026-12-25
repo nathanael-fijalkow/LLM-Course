@@ -1,4 +1,4 @@
-# 0. Lifecycle of a Language Model {#0-lifecycle requires="1 3 4"}
+# 0. Lifecycle of a Language Model {#0-lifecycle requires="1"}
 <!-- type: content -->
 
 Three phases:
@@ -10,7 +10,7 @@ Three phases:
 | Inference | autoregressive generation, token by token |
 
 ::: lecture
-The previous parts of the course built the architecture (Parts 1 and 2), the tokenizer (Part 3) and the pre-training recipe (Part 4). This part is about the second phase: how a model that predicts text becomes an assistant that follows instructions. Inference, the third phase, uses the same autoregressive generation in all cases; what changes is the distribution the model samples from.
+The other sessions of the course cover the architecture, the tokenizer and the pre-training recipe. This part is about the second phase: how a model that predicts text becomes an assistant that follows instructions. Inference, the third phase, uses the same autoregressive generation in all cases; what changes is the distribution the model samples from.
 :::
 
 ## Pre-training

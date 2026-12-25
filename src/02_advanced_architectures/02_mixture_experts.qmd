@@ -160,19 +160,19 @@ animation("moe", moe_routing_trace())
 The animation follows a batch of 10 tokens through an MoE layer with 8 experts and top-2 routing. The router is illustrative: its scores depend mostly on the word, which is close to what trained routers do (we measure it on a real model in the lab). After the selection, the tokens are regrouped by expert, so that each expert runs one matrix product on its own batch of tokens. A fixed **capacity** $C = c \cdot TK/E$, where $T$ is the number of tokens of the batch and $c$ the capacity factor, gives every expert a buffer of fixed size, which suits the static shapes of accelerators; the slots that overflow are dropped, and these tokens only keep their residual stream for this layer. With a collapsed router, the same batch overloads two experts while six of them stay idle.
 :::
 
-## Load balancing
+## Load balancing {.smaller}
 <!-- type: content -->
 
 If we are not careful, the router **collapses**: a few experts get all the tokens, and the others never train.
 
 . . .
 
-**Auxiliary loss** (Switch Transformer, 2021): with $f_i$ the fraction of tokens sent to expert $i$ and $P_i$ its mean router probability,
+**Auxiliary loss** (Switch Transformer, 2021): with $f_i$ the share of routed token slots sent to expert $i$ ($\sum_i f_i = 1$) and $P_i$ its mean router probability,
 $$\mathcal{L}_{\text{balance}} = E \sum_{i=1}^{E} f_i\, P_i,$$
-equal to 1 when the load is uniform, larger otherwise.
+equal to 1 for a uniform load, above 1 if busy experts get high $P_i$.
 
 ::: lecture
-The collapse is a feedback loop: an expert that receives more tokens is trained more, becomes better, and the router sends it even more tokens. With a uniform load, $f_i = 1/E$ for every expert, and since the probabilities $P_i$ sum to 1, the loss is $E \cdot \frac{1}{E} \sum_i P_i = 1$. The fraction $f_i$ is not differentiable, since it counts discrete choices, but $P_i$ is: the gradient lowers the router probabilities of the experts that are already overloaded. The loss is multiplied by a small weight, $10^{-2}$ in the Switch Transformer, before it is added to the language modelling loss.
+The collapse is a feedback loop: an expert that receives more tokens is trained more, becomes better, and the router sends it even more tokens. With a uniform load, $f_i = 1/E$ for every expert, and since the probabilities $P_i$ sum to 1, the loss is $E \cdot \frac{1}{E} \sum_i P_i = 1$. In general it equals $1 + E^2\, \mathrm{Cov}(f, P)$, the covariance being taken over the experts: it is above 1 when the load and the probabilities go together, which is the usual case, and equal to $E \sum_i P_i^2 \ge 1$ when $f_i = P_i$. It can be below 1 when they do not. The fraction $f_i$ is not differentiable, since it counts discrete choices, but $P_i$ is: the gradient lowers the router probabilities of the experts that are already overloaded. The loss is multiplied by a small weight, $10^{-2}$ in the Switch Transformer, before it is added to the language modelling loss.
 :::
 
 ::: {.slides .lecture}
@@ -325,7 +325,7 @@ What does the new model compute at the first step? What can go wrong during trai
 | Kimi K3 (2026) | 2.8T | 104B | 896 + 2 shared (16) |
 
 ::: lecture
-The numbers come from the model cards and configuration files on the Hugging Face Hub. The total number of parameters determines the memory needed to serve the model, and the number of active parameters its compute per token: DeepSeek-V3 activates about 5% of its parameters for each token, DeepSeek-V4-Pro about 3%. The models differ in more than their routing: Kimi K2 and DeepSeek-V4 were trained with the Muon optimizer of Section 1, Qwen3.5 alternates three layers of linear attention (Gated DeltaNet, Section 7) with one layer of full attention, and Kimi K3 combines linear attention layers (Kimi Delta Attention) with latent attention. Mixture of Experts is the common denominator of the frontier open models.
+The numbers come from the model cards and configuration files on the Hugging Face Hub. The total number of parameters determines the memory needed to serve the model, and the number of active parameters its compute per token: DeepSeek-V3 activates about 5% of its parameters for each token, DeepSeek-V4-Pro about 3%. The models differ in more than their routing: Kimi K2 and DeepSeek-V4 were trained with the Muon optimizer of Section 1, Qwen3.5 alternates three layers of linear attention (Gated DeltaNet, Section 6) with one layer of full attention, and Kimi K3 combines linear attention layers (Kimi Delta Attention) with latent attention. Mixture of Experts is the common denominator of the frontier open models.
 :::
 
 ## The trend: sparser and finer
@@ -380,10 +380,10 @@ D) Each expert has 37B parameters.
 Left alone, routing collapses: experts that receive more tokens get better, so they receive even more tokens. We train a small MoE regression model (8 experts, top-2) on data made of 8 clusters, with a router initialized to favour two experts. Three variants:
 
 - **no balancing**;
-- **auxiliary loss** (Switch Transformer): $\mathcal{L}_{\text{balance}} = E \sum_i f_i P_i$, with $f_i$ the fraction of tokens routed to expert $i$ and $P_i$ its mean router probability;
+- **auxiliary loss** (Switch Transformer): $\mathcal{L}_{\text{balance}} = E \sum_i f_i P_i$, with $f_i$ the fraction of routed token slots that go to expert $i$ and $P_i$ its mean router probability;
 - **bias balancing** (DeepSeek-V3, "auxiliary-loss-free"): a bias $b_i$ added to the routing scores for the **selection** only; after each step, $b_i$ goes up if expert $i$ was underused, down otherwise.
 
-The layer `BalancedMoE` differs from the `MoE` of the slides by its small experts, which output a single number, by the bias buffer, and by returning the router probabilities and the load that the balancing needs.
+The layer `BalancedMoE` is a top-$K$ MoE layer as in the slides, with small experts that output a single number, a bias buffer, and the router probabilities and the load returned for the balancing.
 
 ```{python}
 class BalancedMoE(nn.Module):

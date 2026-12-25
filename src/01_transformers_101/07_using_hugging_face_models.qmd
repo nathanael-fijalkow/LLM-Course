@@ -59,7 +59,7 @@ These are just the **weights**. Add ~1.2× for inference (plus a KV cache that g
 :::
 
 ::: lecture
-The rule is simple: memory equals the number of parameters times the bytes per parameter, which is 4 in FP32, 2 in FP16 or BF16, 1 in INT8 and 0.5 in INT4. Models are usually run in BF16, and quantized formats trade a little quality for a large saving (Part 2 measures this trade-off).
+The rule is simple: memory equals the number of parameters times the bytes per parameter, which is 4 in FP32, 2 in FP16 or BF16, 1 in INT8 and 0.5 in INT4. Models are usually run in BF16, and quantized formats trade a little quality for a large saving.
 :::
 
 ## The pipeline API
@@ -127,7 +127,7 @@ print(tokenized.column_names, tokenized[2]["input_ids"])
 :::
 
 ::: {.lecture .notebook}
-# 9. Lab summary: five models side by side {#9-lab-summary}
+# 8. Lab summary: five models side by side {#8-lab-summary}
 
 Let's summarise what each model of the lab learned.
 

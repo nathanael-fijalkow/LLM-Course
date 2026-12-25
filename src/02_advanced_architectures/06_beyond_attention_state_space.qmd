@@ -64,14 +64,15 @@ Jelassi et al. (2024) showed that Transformers learn to copy long strings much m
 
 **Mamba** (Gu and Dao, 2023) computes $B_t$, $C_t$ and a **step size** $\Delta_t > 0$ from the current token, with learned linear maps:
 $$B_t = W_B\, x_t, \qquad C_t = W_C\, x_t, \qquad \Delta_t = \mathrm{softplus}(W_\Delta\, x_t)$$
-$$h_t = e^{\Delta_t A}\, h_{t-1} + \Delta_t B_t\, x_t, \qquad y_t = C_t\, h_t$$
+Each feature $x_{t,j}$ of $x_t$ has its own state $h_{t,j} \in \mathbb{R}^N$, step size $\Delta_{t,j}$ and matrix $A_j$, while $B_t, C_t \in \mathbb{R}^N$ are shared:
+$$h_{t,j} = e^{\Delta_{t,j} A_j}\, h_{t-1,j} + \Delta_{t,j} B_t\, x_{t,j}, \qquad y_{t,j} = C_t^\top h_{t,j}$$
 
 - $A$ is learned and **fixed**, diagonal and negative: the decay $e^{\Delta_t A}$, between 0 and 1, depends on $t$ only through $\Delta_t$.
 - Large $\Delta_t$: forget the past and **write** $x_t$.
 - Small $\Delta_t$: **ignore** $x_t$ and keep the state.
 
 ::: lecture
-The equations come from a continuous-time system $h'(s) = A h(s) + B x(s)$, discretized with a step $\Delta$: the factor $e^{\Delta A}$ is the exact decay over a step, and $\Delta B$ is the simplified input term used in the implementation. In S4, $\Delta$, $B$ and $C$ are parameters; in Mamba they are computed from the token by the linear maps of the slide (the one for $\Delta_t$ has a bias and a low rank), while $A$ stays a learned parameter, the same for every token. The step size acts like the gates of an LSTM: the paper shows that with a state of size 1, the recurrence reduces to $h_t = (1 - g_t) h_{t-1} + g_t x_t$ with a gate $g_t$ computed from $x_t$. The recurrence runs independently on each of the channels of $x_t$, each with a state of size $N = 16$, and $B_t$, $C_t$ are shared by the channels. Once the matrices depend on the input, the convolution form of S4 is lost: Mamba trains with a parallel scan, written as a single GPU kernel that keeps the states in fast on-chip memory and never writes them to the GPU's main memory.
+The equations come from a continuous-time system $h'(s) = A h(s) + B x(s)$, discretized with a step $\Delta$: the factor $e^{\Delta A}$ is the exact decay over a step, and $\Delta B$ is the simplified input term used in the implementation. In S4, $\Delta$, $B$ and $C$ are parameters; in Mamba they are computed from the token by the linear maps of the slide (the one for $\Delta_t$ has a bias and a low rank), while $A$ stays a learned parameter, the same for every token. The step size acts like the gates of an LSTM: the paper shows that in a special case (state of size 1, $A = -1$, $B = 1$) and with the exact discretization of the input term (zero-order hold, $1 - e^{-\Delta_t}$ instead of $\Delta_t$), the recurrence reduces to $h_t = (1 - g_t) h_{t-1} + g_t x_t$ with a gate $g_t = 1 - e^{-\Delta_t}$ computed from $x_t$. The recurrence runs independently on each of the channels of $x_t$, each with a state of size $N = 16$. Once the matrices depend on the input, the convolution form of S4 is lost: Mamba trains with a parallel scan, written as a single GPU kernel that keeps the states in fast on-chip memory and never writes them to the GPU's main memory.
 :::
 
 ## The Mamba block {.smaller}

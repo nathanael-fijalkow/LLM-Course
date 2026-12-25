@@ -9,8 +9,10 @@ import torch.nn.functional as F
 
 from _grading import run
 
+import codecs
 import itertools
 import math
+import unicodedata
 
 # a byte-level vocabulary: pieces of characters, as in real tokenizers
 VOCAB = [b"", b"a", b"e", b"t", b" ", "é".encode(), b"\xc3", b"\xa9", b"\xa7", b"th", b"the", b"E"]
@@ -33,7 +35,6 @@ def valid(tokens):
         text = b"".join(VOCAB[t] for t in tokens).decode()
     except UnicodeDecodeError:
         return False
-    import unicodedata
     return "e" not in unicodedata.normalize("NFD", text).lower()
 
 
@@ -84,8 +85,13 @@ def check_greedy(m):
 
 
 def valid_prefix(tokens):
-    data = b"".join(VOCAB[t] for t in tokens)
-    return valid(tokens) or (data.endswith(b"\xc3") and b"e" not in data.lower() and "é".encode() not in data)
+    """True if the bytes of the tokens can start a valid text without e."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        text = decoder.decode(b"".join(VOCAB[t] for t in tokens))     # keeps an unfinished character aside
+    except UnicodeDecodeError:
+        return False
+    return "e" not in unicodedata.normalize("NFD", text).lower()
 
 
 def check_exact(m):

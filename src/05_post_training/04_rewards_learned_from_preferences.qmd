@@ -329,7 +329,7 @@ for k in range(3):
     print(f"   {dpo_dataset[k]['chosen'][:40]!r:44} vs {dpo_dataset[k]['rejected'][:40]!r:44} -> {'right' if correct[k] else 'wrong'}")
 ```
 
-A linear head on frozen features, trained on 19 pairs, ranks 65% of the held-out pairs correctly, better than chance: the SFT model's hidden states already encode part of what distinguishes a good answer from a bad one. Real reward models are trained on hundreds of thousands of pairs, usually fine-tuning the whole network.
+A linear head on frozen features, trained on 19 pairs, ranks 65% of the held-out pairs correctly, better than chance (a slightly optimistic figure: the features are standardised with statistics of all 20 pairs, held-out ones included): the SFT model's hidden states already encode part of what distinguishes a good answer from a bad one. Real reward models are trained on hundreds of thousands of pairs, usually fine-tuning the whole network.
 :::
 
 ## Direct preference optimization (DPO)
@@ -508,11 +508,12 @@ def fmt(answer):
 
 lp_c = sequence_logprob(sft_model, sft_tokenizer, fmt(chosen))
 lp_r = sequence_logprob(sft_model, sft_tokenizer, fmt(rejected))
-# before DPO, both ratios equal zero → loss = -log σ(0) ≈ 0.693
-print(f"log P(chosen):   {lp_c:.2f}")
-print(f"log P(rejected): {lp_r:.2f}")
+# against the SFT model itself as reference, the loss before DPO is -log σ(0) ≈ 0.693;
+# here the reference gives the same probability to both answers instead
+print(f"log P(conversation with the chosen answer):   {lp_c:.2f}")
+print(f"log P(conversation with the rejected answer): {lp_r:.2f}")
 print(f"DPO ratio (β=0.1): {0.1*(lp_c - lp_r):.4f}")
-print(f"Initial DPO loss: {-F.logsigmoid(torch.tensor(0.1*(lp_c - lp_r))).item():.4f}")
+print(f"Loss with a uniform reference: {-F.logsigmoid(torch.tensor(0.1*(lp_c - lp_r))).item():.4f}")
 print("  (loss < ln(2)=0.693 means model already prefers the chosen response)")
 ```
 
@@ -571,6 +572,9 @@ axes[1].set_title("Reward margin (chosen − rejected)"); axes[1].grid(True, alp
 for ax in axes: ax.set_xlabel("Step")
 plt.tight_layout(); plt.show()
 print(f"reward margin: {margins[0]:+.2f} at the first step, {np.mean(margins[-5:]):+.2f} on average over the last 5 steps")
+
+del dpo_trainer, dpo_reference      # free memory: we keep only the fine-tuned model
+free_memory()
 ```
 
 The rewards are the implicit rewards of DPO, $\beta \log \frac{\pi_\theta(y \mid x)}{\pi_\text{ref}(y \mid x)}$, measured on each batch of 4 pairs, hence the noise. They start at zero, since the policy starts equal to the reference. The margin grows, more because the rejected answers lose probability than because the chosen ones gain it. Training longer or with a larger learning rate increases the margins further, but on 20 pairs it soon degrades the generated text: try it.

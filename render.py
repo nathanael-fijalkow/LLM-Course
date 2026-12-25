@@ -9,7 +9,7 @@ the YAML header and includes the parts of the lecture, src/<deck>/*.qmd: the int
 one file per section, the closing slides (see src/sections.py).
 
     python3 render.py                    every lecture, every output
-    python3 render.py 01 06              lectures 01 and 06 (a number or a name)
+    python3 render.py 01 02              lectures 01 and 02 (a number or a name)
     python3 render.py 01 --slides        only the slides: seconds, since only the cells
                                          marked `#| eval: true` run
     python3 render.py --notes --notebook the notes and the notebooks (one cached execution)

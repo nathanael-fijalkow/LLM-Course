@@ -66,7 +66,7 @@ A decoder-only Transformer is just:
 1. token embeddings + positional embeddings,
 2. repeated Transformer blocks,
 3. a causal mask,
-4. a final output head for next-token prediction.
+4. a final layer norm and an output head for next-token prediction.
 
 ::: lecture
 The output head maps the final vector of each token to $V$ logits; in GPT-2 its matrix is the embedding matrix itself (**weight tying**).
@@ -82,15 +82,17 @@ class DecoderTransformer(nn.Module):
         self.token_emb = nn.Embedding(vocab_size, d_model)
         self.pos_emb = nn.Embedding(context_window, d_model)
         self.blocks = nn.ModuleList([TransformerBlock(d_model, n_heads) for _ in range(n_layers)])
+        self.ln = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, vocab_size, bias=False)
 
     def forward(self, input_ids):
-        T = input_ids.shape[1]
-        x = self.token_emb(input_ids) + self.pos_emb(torch.arange(T))
-        mask = torch.tril(torch.ones(T, T))
+        T, device = input_ids.shape[1], input_ids.device
+        positions = torch.arange(T, device=device)
+        x = self.token_emb(input_ids) + self.pos_emb(positions)
+        mask = torch.tril(torch.ones(T, T, device=device))
         for block in self.blocks:
             x = block(x, mask=mask)
-        return self.head(x)
+        return self.head(self.ln(x))
 ```
 
 ## Counting parameters

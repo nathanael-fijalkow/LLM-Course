@@ -177,8 +177,10 @@ class SelfAttentionHead(nn.Module):
         K = self.W_k(x)
         V = self.W_v(x)
         scores = (Q @ K.transpose(-2, -1)) / self.scale
+        if mask is not None:
+            scores = scores.masked_fill(mask == 0, float("-inf"))
         weights = F.softmax(scores, dim=-1)
-        return weights @ V
+        return weights @ V, weights
 ```
 
 ## Two important remarks
@@ -193,7 +195,7 @@ The attention mechanism only requires **matrix multiplications** (and a softmax 
 It is entirely **data-driven**: the model learns to compute the query, key, and value vectors in a way that captures the relevant information for the task at hand, without any hand-crafted rules.
 
 ::: {.lecture .notebook}
-The same head as above, with an optional mask and the attention weights returned for inspection; Section 6 uses it with a causal mask.
+The same head as above, with its shapes commented; Section 6 uses it with a causal mask.
 :::
 
 ```{python}
@@ -432,7 +434,7 @@ Some ideas to cope with this: grouped-query attention, where several query heads
 
 **Training.** Even with FlashAttention, the activations grow linearly with $n$, so a single sequence of 128k tokens may not fit on one GPU. One uses gradient checkpointing and **context parallelism**, which splits the sequence over several GPUs and passes the keys and values around a ring (ring attention).
 
-**Evaluation.** Finding a "needle" sentence in a long haystack is too easy to be convincing. Models use the middle of a long context less well than its beginning and its end (Liu et al., 2023, *Lost in the Middle*), and benchmarks such as RULER test multi-hop retrieval and aggregation over the whole context. Finally, a good answer asks whether 128k tokens is the right solution: for many products, retrieval (Part 6) gives better results at smaller cost.
+**Evaluation.** Finding a "needle" sentence in a long haystack is too easy to be convincing. Models use the middle of a long context less well than its beginning and its end (Liu et al., 2023, *Lost in the Middle*), and benchmarks such as RULER test multi-hop retrieval and aggregation over the whole context. Finally, a good answer asks whether 128k tokens is the right solution: for many products, retrieval gives better results at smaller cost.
 :::
 
 ## Multi-Head Attention

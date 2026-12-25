@@ -27,6 +27,8 @@ def rope(x, positions, base=10000.0):
 
 @dataclass
 class LayerCache:
+    """Keys and values of the past tokens. With a window w, keep at most w - 1 tokens: the next token sees
+    itself and the w - 1 tokens before it."""
     keys: torch.Tensor           # (batch, n_kv_heads, T_kept, d_head), already rotated
     values: torch.Tensor         # (batch, n_kv_heads, T_kept, d_head)
     seen: int                    # number of tokens processed so far, evicted ones included
@@ -45,7 +47,8 @@ class Attention(nn.Module):
     def forward(self, x, cache=None):
         """x: (batch, T, d_model), the T new tokens. cache: the LayerCache of the previous tokens, or None.
 
-        Returns (output of shape (batch, T, d_model), new LayerCache).
+        Returns (output of shape (batch, T, d_model), new LayerCache). With a window w, the new cache keeps
+        only the last w - 1 tokens.
         """
         raise NotImplementedError("Attention.forward")
 
@@ -95,7 +98,10 @@ def generate(model, prompt, n_new):
 
 
 def cache_bytes(cfg, n_tokens, batch=1, bytes_per_number=2):
-    """Memory of the KV cache of the whole model after n_tokens tokens."""
+    """Memory of the KV cache of the whole model after n_tokens tokens.
+
+    With a window w, the cache holds at most w - 1 tokens (see LayerCache).
+    """
     raise NotImplementedError("cache_bytes")
 
 

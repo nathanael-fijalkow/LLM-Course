@@ -41,13 +41,11 @@ for q in ["What is the capital of France?", "What is 7 × 8?", "Define gradient 
 
 | Method | Data | What it optimizes | What we observed |
 |---|---|---|---|
-| SFT | (prompt, response) pairs | likelihood of the responses | a base model learns the chat format and the answers |
+| SFT | (prompt, response) pairs | likelihood of the conversations | a base model learns the chat format and the answers |
 | DPO | (prompt, chosen, rejected) | the margin of implicit rewards, against a reference | the margin grows, mostly by pushing the rejected answers down |
 | LoRA | same as SFT | a low-rank update, under 1% of the parameters | the loss decreases more slowly than with full fine-tuning, but the answers are learned |
 | GRPO | prompts and a verifier | group-normalized advantages, KL to the reference | held-out accuracy up; RL only reinforces what the model already does sometimes |
 | On-policy self-distillation | prompts and their answers | KL from the model given the answer to the model without it, on its own samples | held-out accuracy up, more than with GRPO in our run; the context of the teacher decides what is learned |
 | Reward model | preference pairs | Bradley-Terry likelihood | a linear head on hidden states ranks 65% of held-out pairs |
 | Arena | pairwise votes | Bradley-Terry scores | confidence intervals; style biases the ranking |
-
-**Next**: Part 6, retrieval and semantic search.
 :::

@@ -199,7 +199,7 @@ For each prompt $x$, sample $N$ answers; $K$ of them are correct, and $\hat p = 
 1. If $K = 0$, skip the prompt: without a correct answer, there is no signal.
 2. Average the gradients of the **correct answers only**, dividing by $K$ instead of $N$:
 $$g = \frac{1}{K} \sum_{i:\ r_i = 1} \nabla_\theta \log \pi_\theta(y_i \mid x), \qquad \mathbb{E}[g] = \sum_{k=1}^{N} \frac{1}{k}\, \nabla_\theta\, \mathrm{pass@}k$$
-3. Subtract a baseline: the advantage is $A_i = (r_i - \hat p) / \hat p$, that is $(1 - \hat p)/\hat p$ for a correct answer and $-1$ for a wrong one.
+3. Subtract a baseline: the advantage is $A_i = (r_i - \hat p) / \hat p$, that is $(1 - \hat p)/\hat p$ for a correct answer and $-1$ for a wrong one. Skipped with $K = 0$, the baseline removes the term $k = N$: the sum stops at $N - 1$.
 
 . . .
 
@@ -208,7 +208,9 @@ One correct answer out of 16 gets the advantage 15 in MaxRL, against $\sqrt{15} 
 ::: lecture
 The estimator rests on a second identity: the gradient of $\log p$ is the average of $\nabla_\theta \log \pi_\theta(y \mid x)$ over the correct answers only, $\nabla_\theta \log p = \mathbb{E}\big[\nabla_\theta \log \pi_\theta(y \mid x) \mid r(x, y) = 1\big]$. Averaging over the $K$ correct answers of the group estimates this conditional expectation, and the estimate exists only when $K \geq 1$, which happens with probability $1 - (1 - p)^N$. Hence $\mathbb{E}[g] = \big(1 - (1-p)^N\big)\, \nabla_\theta \log p$. Since $\nabla_\theta\, \mathrm{pass@}k = k (1 - p)^{k-1} \nabla_\theta p$, the sum of the first $N$ terms of the series is $\sum_{k=1}^{N} (1-p)^{k-1}\, \nabla_\theta p = \frac{1 - (1-p)^N}{p}\, \nabla_\theta p$, the same quantity. With $N = 1$, it is the gradient of pass@1, as in REINFORCE; as $N$ grows, it tends to $\nabla_\theta \log p$.
 
-REINFORCE divides the same sum by $N$: the difference is only the normalisation, $1/K$ instead of $1/N$, which multiplies the signal of a prompt by $1/\hat p$. Subtracting the baseline $\frac{1}{N}\sum_i \nabla_\theta \log \pi_\theta(y_i \mid x)$, whose expectation is zero, gives the gradient $\sum_i (r_i / K - 1/N)\, \nabla_\theta \log \pi_\theta(y_i \mid x) = \frac{1}{N} \sum_i \frac{r_i - \hat p}{\hat p}\, \nabla_\theta \log \pi_\theta(y_i \mid x)$, which is the advantage of the slide up to the factor $1/N$. GRPO divides $r_i - \hat p$ by the standard deviation $\hat\sigma = \sqrt{\hat p (1 - \hat p)}$ instead of $\hat p$: for a hard prompt, $\hat p$ is much smaller than $\hat\sigma$, so MaxRL gives a rare success a much larger weight. In a GRPO implementation, MaxRL only changes the formula of the advantage.
+REINFORCE divides the same sum by $N$: the difference is only the normalisation, $1/K$ instead of $1/N$, which multiplies the signal of a prompt by $1/\hat p$. Subtracting the baseline $\frac{1}{N}\sum_i \nabla_\theta \log \pi_\theta(y_i \mid x)$ gives the gradient $\sum_i (r_i / K - 1/N)\, \nabla_\theta \log \pi_\theta(y_i \mid x) = \frac{1}{N} \sum_i \frac{r_i - \hat p}{\hat p}\, \nabla_\theta \log \pi_\theta(y_i \mid x)$, which is the advantage of the slide up to the factor $1/N$. This baseline has expectation zero when it is applied to every prompt, but here the prompts with $K = 0$ are skipped. Its expectation over the remaining cases is then $(1 - p)^{N-1}\, \nabla_\theta p$, exactly the term $k = N$ of the sum: with the advantage of the slide, the expected gradient is $\sum_{k=1}^{N-1} \frac{1}{k} \nabla_\theta\, \mathrm{pass@}k = \frac{1 - (1-p)^{N-1}}{p}\, \nabla_\theta p$. It is the MaxRL objective of order $N - 1$, and it needs $N \ge 2$ (with $N = 1$, the advantage is always 0).
+
+GRPO divides $r_i - \hat p$ by the standard deviation $\hat\sigma = \sqrt{\hat p (1 - \hat p)}$ instead of $\hat p$: for a hard prompt, $\hat p$ is much smaller than $\hat\sigma$, so MaxRL gives a rare success a much larger weight. In a GRPO implementation, MaxRL only changes the formula of the advantage.
 :::
 
 ## Interview: estimating pass@k {.interview}
@@ -349,12 +351,7 @@ One GRPO step:
 
 With a single gradient step per batch of samples, the PPO ratio is 1 and clipping never acts: the objective reduces to this group-normalized policy gradient.
 
-```{python}
-# Free memory: the trainers keep optimizer states and caches; we keep only the fine-tuned models.
-sft_history = trainer.state.log_history     # the LoRA part compares its loss curve to this one
-del trainer, dpo_trainer, dpo_reference
-free_memory()
-```
+A subtlety on the penalty: the cell differentiates the KL estimator $u - \log u - 1$, with $u = \pi_\text{ref} / \pi_\theta$, directly. Its value estimates the reverse KL, but its gradient is in expectation that of the forward KL, $\mathrm{KL}(\pi_\text{ref} \,\|\, \pi_\theta)$ (Section 3). Both keep the policy close to the reference. For the reverse KL, the term would be `(logp - ref_logp).detach() * logp`.
 
 ```{python}
 POLICY_NAME = "HuggingFaceTB/SmolLM2-135M-Instruct"

@@ -102,7 +102,7 @@ The lab runs the methods of the lecture on `SmolLM2-135M`, a model small enough 
 | Part | Content | Section |
 |---|---|---|
 | 1 | Chat templates, the instruct model | 1 |
-| 2 | Supervised fine-tuning (SFT) with loss masking | 2 |
+| 2 | Supervised fine-tuning (SFT) and loss masking | 2 |
 | 3 | Preference pairs and a reward model on hidden states | 4 |
 | 4 | Direct Preference Optimization (DPO) | 4 |
 | 5 | GRPO: group advantages, then **GRPO from scratch** on a verifiable task (two-digit additions) | 5 |
@@ -186,7 +186,7 @@ def generate(prompt_text, mdl=None, tok=None, max_new_tokens=80):
     if tok is None: tok = instruct_tokenizer
     inputs = tok(prompt_text, return_tensors="pt").to(device)
     # Stop at end-of-turn (<|im_end|>) or start-of-turn (<|im_start|>),
-    # whichever comes first: eos_token_id alone is </s> for this tokenizer
+    # whichever comes first: eos_token_id is only <|im_end|> for this tokenizer
     stop_ids = list({tok.eos_token_id,
                      tok.convert_tokens_to_ids("<|im_end|>"),
                      tok.convert_tokens_to_ids("<|im_start|>")})
